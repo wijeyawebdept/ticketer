@@ -4,9 +4,12 @@ import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Collectors;
@@ -234,6 +237,8 @@ public class EmailService {
             ctx.setVariable("paymentMethod", null);
             ctx.setVariable("paymentDate", null);
             ctx.setVariable("qrCodeBase64", null);
+            ctx.setVariable("individualTicket", false);
+            ctx.setVariable("emailTickets", Collections.emptyList());
 
             String htmlBody = templateEngine.process("emails/booking-confirmation", ctx);
             String subject = "Booking Confirmed - " + booking.getBookingReference();
@@ -252,20 +257,13 @@ public class EmailService {
     public void sendBookingConfirmationEmail(Booking booking, String customerEmail,
             String transactionId, String paymentMethod) {
         try {
-            String seatDetails = booking.getBookingSeats().stream()
-                    .sorted((a, b) -> {
-                        if (Boolean.TRUE.equals(a.getIsSharedAreaTicket()) && !Boolean.TRUE.equals(b.getIsSharedAreaTicket())) return 1;
-                        if (!Boolean.TRUE.equals(a.getIsSharedAreaTicket()) && Boolean.TRUE.equals(b.getIsSharedAreaTicket())) return -1;
-                        return 0;
-                    })
-                    .map(bs -> {
-                        if (Boolean.TRUE.equals(bs.getIsSharedAreaTicket())) {
-                            return "Shared Area #" + bs.getSharedAreaNumber()
-                                    + " - Ticket: " + bs.getTicketCode();
-                        }
-                        String seatLabel = bs.getVenueSeatId() != null ? bs.getVenueSeatId() : "Seat";
-                        return seatLabel + " - Ticket: " + bs.getTicketCode();
-                    })
+            List<BookingSeat> bookingSeats = booking.getBookingSeats().stream()
+                    .sorted(Comparator.comparing((BookingSeat seat) -> Boolean.TRUE.equals(seat.getIsSharedAreaTicket()))
+                            .thenComparing(EmailService::getSeatLabel)
+                            .thenComparing(BookingSeat::getTicketCode))
+                    .toList();
+            String seatDetails = bookingSeats.stream()
+                    .map(seat -> getSeatLabel(seat) + " - Ticket: " + seat.getTicketCode())
                     .collect(Collectors.joining("\n"));
 
             String eventDate = "N/A";
@@ -289,87 +287,103 @@ public class EmailService {
             }
 
             String paymentDate = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd MMMM yyyy, hh:mm a"));
-
+            List<EmailTicketItem> emailTickets = new ArrayList<>();
             Map<String, byte[]> inlineImages = new HashMap<>();
 
-            // Build QR code content
-            String eventNameForQr  = booking.getEvent() != null ? booking.getEvent().getName() : "N/A";
-            String qrContent = "TICKETER\n"
-                    + "REF: " + booking.getBookingReference() + "\n"
-                    + "EVENT: " + eventNameForQr + "\n"
-                    + "DATE: " + ("N/A".equals(eventDate) ? "N/A" : eventDate) + "\n"
-                    + "TIME: " + ("N/A".equals(eventTime) ? "N/A" : eventTime) + "\n"
-                    + "VENUE: " + venueName + "\n"
-                    + "TICKETS: " + booking.getBookingSeats().size() + "\n"
-                    + "AMOUNT: " + (booking.getCurrency() != null ? booking.getCurrency() : "LKR") + " " + booking.getTotalAmount() + "\n"
-                    + "TXN: " + transactionId + "\n"
-                    + "PAID: " + paymentDate;
-            byte[] qrCodeBytes = generateQrCodeBytes(qrContent);
-            String qrCodeBase64 = qrCodeBytes != null ? Base64.getEncoder().encodeToString(qrCodeBytes) : null;
-            String groupQrCid = "groupqr" + Math.abs(booking.getBookingReference().hashCode());
-            if (qrCodeBytes != null) {
-                inlineImages.put(groupQrCid, qrCodeBytes);
-            }
-
-            // Check if separate tickets were requested
-            boolean separateTickets = Boolean.TRUE.equals(booking.getRequestSeparateTickets());
-            java.util.List<EmailTicketItem> emailTickets = new java.util.ArrayList<>();
-
-            for (BookingSeat bs : booking.getBookingSeats()) {
-                String seatLabel;
-                if (Boolean.TRUE.equals(bs.getIsSharedAreaTicket())) {
-                    seatLabel = "Shared Area #" + bs.getSharedAreaNumber();
-                } else {
-                    seatLabel = bs.getVenueSeatId() != null ? bs.getVenueSeatId() : "Seat";
-                }
-
-                String sig = CheckInService.computeHmacSignature(bs.getTicketCode(), booking.getBookingReference(), null);
-                String individualQrContent = "{\"app\":\"TICKETER\",\"type\":\"TICKET\",\"ref\":\"" 
-                        + booking.getBookingReference() + "\",\"ticket\":\"" + bs.getTicketCode() 
-                        + "\",\"seat\":\"" + seatLabel + "\",\"sig\":\"" + sig + "\"}";
-                byte[] individualQrBytes = generateQrCodeBytes(individualQrContent);
-                String individualQrBase64 = individualQrBytes != null ? Base64.getEncoder().encodeToString(individualQrBytes) : null;
-                String individualCid = "ticketqr" + Math.abs(bs.getTicketCode().hashCode());
-                if (individualQrBytes != null) {
-                    inlineImages.put(individualCid, individualQrBytes);
+            for (int i = 0; i < bookingSeats.size(); i++) {
+                BookingSeat seat = bookingSeats.get(i);
+                String seatLabel = getSeatLabel(seat);
+                String signature = CheckInService.computeHmacSignature(
+                        seat.getTicketCode(), booking.getBookingReference(), null);
+                String qrContent = "{\"app\":\"TICKETER\",\"type\":\"TICKET\",\"ref\":\""
+                        + booking.getBookingReference() + "\",\"ticket\":\"" + seat.getTicketCode()
+                        + "\",\"seat\":\"" + seatLabel + "\",\"sig\":\"" + signature + "\"}";
+                byte[] qrBytes = generateQrCodeBytes(qrContent);
+                String cid = "ticketqr" + (i + 1);
+                if (qrBytes != null) {
+                    inlineImages.put(cid, qrBytes);
                 }
 
                 emailTickets.add(new EmailTicketItem(
-                        bs.getTicketCode(),
+                        seat.getTicketCode(),
                         seatLabel,
-                        Boolean.TRUE.equals(bs.getIsSharedAreaTicket()),
-                        bs.getSharedAreaNumber(),
-                        individualQrBase64,
-                        individualCid
+                        Boolean.TRUE.equals(seat.getIsSharedAreaTicket()),
+                        seat.getSharedAreaNumber(),
+                        qrBytes != null ? Base64.getEncoder().encodeToString(qrBytes) : null,
+                        cid
                 ));
             }
 
-            Context ctx = new Context();
-            ctx.setVariable("bookingReference", booking.getBookingReference());
-            ctx.setVariable("eventName", booking.getEvent() != null ? booking.getEvent().getName() : "N/A");
-            ctx.setVariable("eventDate", eventDate);
-            ctx.setVariable("eventTime", eventTime);
-            ctx.setVariable("venueName", venueName);
-            ctx.setVariable("ticketCount", booking.getBookingSeats().size());
-            ctx.setVariable("seatDetails", seatDetails);
-            ctx.setVariable("currency", booking.getCurrency() != null ? booking.getCurrency() : "LKR");
-            ctx.setVariable("totalAmount", booking.getTotalAmount());
-            ctx.setVariable("transactionId", transactionId);
-            ctx.setVariable("paymentMethod", paymentMethod);
-            ctx.setVariable("paymentDate", paymentDate);
-            ctx.setVariable("qrCodeBase64", qrCodeBase64);
-            ctx.setVariable("groupQrCid", groupQrCid);
-            ctx.setVariable("requestSeparateTickets", separateTickets);
-            ctx.setVariable("emailTickets", emailTickets);
+            Context summaryContext = new Context();
+            summaryContext.setVariable("bookingReference", booking.getBookingReference());
+            summaryContext.setVariable("eventName", booking.getEvent() != null ? booking.getEvent().getName() : "N/A");
+            summaryContext.setVariable("eventDate", eventDate);
+            summaryContext.setVariable("eventTime", eventTime);
+            summaryContext.setVariable("venueName", venueName);
+            summaryContext.setVariable("ticketCount", bookingSeats.size());
+            summaryContext.setVariable("seatDetails", seatDetails);
+            summaryContext.setVariable("currency", booking.getCurrency() != null ? booking.getCurrency() : "LKR");
+            summaryContext.setVariable("totalAmount", booking.getTotalAmount());
+            summaryContext.setVariable("discountAmount", booking.getDiscountAmount());
+            summaryContext.setVariable("discountInfo", booking.getDiscountInfo());
+            summaryContext.setVariable("transactionId", transactionId);
+            summaryContext.setVariable("paymentMethod", paymentMethod);
+            summaryContext.setVariable("paymentDate", paymentDate);
+            summaryContext.setVariable("individualTicket", false);
+            summaryContext.setVariable("emailTickets", emailTickets);
 
-            String htmlBody = templateEngine.process("emails/booking-confirmation", ctx);
-            String subject = "Payment Confirmed - " + booking.getBookingReference();
+            for (int i = 0; i < emailTickets.size(); i++) {
+                EmailTicketItem ticket = emailTickets.get(i);
+                try {
+                    Context ticketContext = new Context(summaryContext.getLocale());
+                    for (String variableName : summaryContext.getVariableNames()) {
+                        ticketContext.setVariable(variableName, summaryContext.getVariable(variableName));
+                    }
+                    ticketContext.setVariable("individualTicket", true);
+                    ticketContext.setVariable("ticketCount", 1);
+                    ticketContext.setVariable("ticketPosition", i + 1);
+                    ticketContext.setVariable("totalTicketCount", emailTickets.size());
+                    ticketContext.setVariable("seatDetails", ticket.getSeatLabel() + " - Ticket: " + ticket.getTicketCode());
+                    ticketContext.setVariable("emailTickets", List.of(ticket));
 
-            sendHtml(customerEmail, subject, htmlBody, inlineImages);
-            log.info("Payment confirmation + booking email sent to: {}", customerEmail);
+                    Map<String, byte[]> ticketImages = new HashMap<>();
+                    byte[] qrBytes = inlineImages.get(ticket.getCid());
+                    if (qrBytes != null) {
+                        ticketImages.put(ticket.getCid(), qrBytes);
+                    }
+
+                    String htmlBody = templateEngine.process("emails/booking-confirmation", ticketContext);
+                    String subject = "Ticket " + (i + 1) + " of " + emailTickets.size()
+                            + " - " + booking.getBookingReference();
+                    sendHtml(customerEmail, subject, htmlBody, ticketImages);
+                    log.info("Individual ticket email {}/{} sent to {} for ticket {}",
+                            i + 1, emailTickets.size(), customerEmail, ticket.getTicketCode());
+                } catch (Exception e) {
+                    log.error("Failed to send individual ticket email for {} to {}: {}",
+                            ticket.getTicketCode(), customerEmail, e.getMessage());
+                }
+            }
+
+            try {
+                String htmlBody = templateEngine.process("emails/booking-confirmation", summaryContext);
+                String subject = "Payment Confirmed - " + booking.getBookingReference();
+                sendHtml(customerEmail, subject, htmlBody, inlineImages);
+                log.info("Payment confirmation summary email with {} ticket QR codes sent to {}",
+                        bookingSeats.size(), customerEmail);
+            } catch (Exception e) {
+                log.error("Failed to send payment confirmation summary email to {}: {}",
+                        customerEmail, e.getMessage());
+            }
         } catch (Exception e) {
-            log.error("Failed to send payment confirmation email to {}: {}", customerEmail, e.getMessage());
+            log.error("Failed to prepare ticket emails to {}: {}", customerEmail, e.getMessage());
         }
+    }
+
+    private static String getSeatLabel(BookingSeat seat) {
+        if (Boolean.TRUE.equals(seat.getIsSharedAreaTicket())) {
+            return "Shared Area #" + seat.getSharedAreaNumber();
+        }
+        return seat.getVenueSeatId() != null ? seat.getVenueSeatId() : "Seat";
     }
 
     // ── Email Ticket Item Data Class ──────────────────────────────────────────
