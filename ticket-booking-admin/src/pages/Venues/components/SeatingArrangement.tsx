@@ -202,16 +202,13 @@ const SeatingArrangement: React.FC = () => {
           currentPrice: seat.currentPrice
         }));
 
-        const filteredSeats = availabilitySeats.filter(
-          (seat: any) => !(id === 'f2ca9b05-b1c6-4cf5-9083-1194543d5898' && (seat.status === 'LOCKED' || seat.notes?.toLowerCase().includes('[locked]')))
-        );
-        setSeats(filteredSeats);
+        setSeats(availabilitySeats);
 
         // Extract unique categories from availability response
         const uniqueCategories = Array.from(
-          new Set(filteredSeats.map((seat: VenueSeat) => seat.categoryName))
+          new Set(availabilitySeats.map((seat: VenueSeat) => seat.categoryName))
         ).map(name => {
-          const seat = filteredSeats.find((s: VenueSeat) => s.categoryName === name);
+          const seat = availabilitySeats.find((s: VenueSeat) => s.categoryName === name);
           return {
             name: seat?.categoryName,
             color: seat?.colorCode
@@ -222,16 +219,13 @@ const SeatingArrangement: React.FC = () => {
       } else {
         // Otherwise, fetch hardcoded venue seats layout filtered by venue ID
         const response = await api.get<VenueSeat[]>(`/api/venue-seats/layout/${id}`);
-        const filteredSeats = response.data.filter(
-          (seat: VenueSeat) => !(id === 'f2ca9b05-b1c6-4cf5-9083-1194543d5898' && (seat.status === 'LOCKED' || seat.notes?.toLowerCase().includes('[locked]')))
-        );
-        setSeats(filteredSeats);
+        setSeats(response.data);
 
         // Extract unique categories from layout response
         const uniqueCategories = Array.from(
-          new Set(filteredSeats.map((seat: VenueSeat) => seat.categoryName))
+          new Set(response.data.map((seat: VenueSeat) => seat.categoryName))
         ).map(name => {
-          const seat = filteredSeats.find((s: VenueSeat) => s.categoryName === name);
+          const seat = response.data.find((s: VenueSeat) => s.categoryName === name);
           return {
             name: seat?.categoryName,
             color: seat?.colorCode

@@ -238,15 +238,8 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
       const response = await axiosInstance.get<SeatAvailabilityResponse>(`/api/venue-seats/availability/${eventScheduleId}`);
       const data = response.data;
 
-      // Filter out locked seats for Nelum Pokuna Outdoor Arena
-      let rawSeats = data.seats || [];
-      if (venueId === 'f2ca9b05-b1c6-4cf5-9083-1194543d5898') {
-        rawSeats = rawSeats.filter(
-          (seat: any) => !(seat.status === 'LOCKED' || seat.notes?.toLowerCase().includes('[locked]'))
-        );
-      }
-
       // Store venue seats with coordinates
+      const rawSeats = data.seats || [];
       const seats: VenueSeatData[] = rawSeats.map((seat: any) => {
         const xPos = seat.xPosition ? parseFloat(String(seat.xPosition)) : 0;
         const yPos = seat.yPosition ? parseFloat(String(seat.yPosition)) : 0;
@@ -312,7 +305,7 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [eventScheduleId, venueId]);
+  }, [eventScheduleId]);
 
   // Debug: Log venue ID changes
   useEffect(() => {
@@ -475,9 +468,6 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
         case 'VIP_RESERVED':
           return '#FF0000'; // Red – sold
         case 'LOCKED':
-          // Nelum Pokuna Outdoor Arena: locked seats physically do not exist and are invisible to everyone
-          if (venueId === 'f2ca9b05-b1c6-4cf5-9083-1194543d5898')
-            return 'transparent';
           return '#6c757d'; // Grey – locked
         case 'HELD':
           return '#FFD700'; // Yellow – temporarily held
@@ -491,7 +481,7 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
 
     // Available seats: category colour for everyone
     return seat.colorCode || '#4CAF50';
-  }, [seatStatuses, localSelectedSeats, venueId]);
+  }, [seatStatuses, localSelectedSeats]);
 
   // Zoom handlers
   const handleZoomIn = () => {
@@ -841,20 +831,13 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
                       {venueSeats.map((seat: VenueSeatData) => {
                         const status = seatStatuses.get(seat.seatId);
                         const isUnavailable = status && ['BOOKED', 'LOCKED', 'NOT_FOR_SALE', 'HELD', 'VIP_RESERVED'].includes(status.status) && !localSelectedSeats.has(seat.seatId) && !(status.status === 'HELD' && status.heldByUserId === user?.id);
-                        const isHiddenLockedSeat =
-                          status?.status === 'LOCKED' &&
-                          venueId === 'f2ca9b05-b1c6-4cf5-9083-1194543d5898';
-
-                        if (isHiddenLockedSeat) {
-                          return null;
-                        }
 
                         const isSelected = localSelectedSeats.has(seat.seatId);
 
                         return (
                           <g
                             key={seat.seatId}
-                            style={{ cursor: isHiddenLockedSeat ? 'default' : isUnavailable || isSalesClosed ? 'not-allowed' : 'pointer' }}
+                            style={{ cursor: isUnavailable || isSalesClosed ? 'not-allowed' : 'pointer' }}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleSeatClick(seat, e);
@@ -876,8 +859,8 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
                               strokeWidth={isSelected ? '2.5' : '1.5'}
                               className="seat-circle"
                               style={{
-                                pointerEvents: isPanning.current || isHiddenLockedSeat ? 'none' : 'auto',
-                                cursor: isHiddenLockedSeat ? 'default' : isUnavailable || isSalesClosed ? 'not-allowed' : 'pointer'
+                                pointerEvents: isPanning.current ? 'none' : 'auto',
+                                cursor: isUnavailable || isSalesClosed ? 'not-allowed' : 'pointer'
                               }}
                               onMouseDown={(e) => {
                                 e.stopPropagation();
@@ -1012,7 +995,6 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
           {/* Hover tooltip - Floating dynamically above seat */}
           {!loading && hoveredSeat && tooltipPos && (() => {
             const hoveredStatus = seatStatuses.get(hoveredSeat.seatId)?.status;
-            if (hoveredStatus === 'LOCKED' && !isRestrictedUser()) return null;
 
             let statusText: string = hoveredStatus || 'AVAILABLE';
             if (isSalesClosed && (statusText === 'AVAILABLE' || !hoveredStatus)) {
@@ -1080,12 +1062,10 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
             <span className="legend-color" style={{ backgroundColor: '#FF0000' }} />
             <span>{t('soldSelected', 'Sold / Selected')}</span>
           </div>
-          {venueId !== 'f2ca9b05-b1c6-4cf5-9083-1194543d5898' && (
-            <div className="legend-item">
-              <span className="legend-color" style={{ backgroundColor: '#6c757d' }} />
-              <span>{t('locked', 'Locked')}</span>
-            </div>
-          )}
+          <div className="legend-item">
+            <span className="legend-color" style={{ backgroundColor: '#6c757d' }} />
+            <span>{t('locked', 'Locked')}</span>
+          </div>
           <div className="legend-item">
             <span className="legend-color" style={{ backgroundColor: '#FFD700' }} />
             <span>{t('temporarilyHold', 'Temporarily Hold')}</span>

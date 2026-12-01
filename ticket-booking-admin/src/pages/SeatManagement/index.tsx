@@ -277,12 +277,7 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
     setError(null);
 
     try {
-      let venueLayout = await venueSeatService.getVenueLayoutByVenueId(event.venue.id);
-      if (event.venue.id === 'f2ca9b05-b1c6-4cf5-9083-1194543d5898') {
-        venueLayout = venueLayout.filter(
-          (seat: any) => !(seat.status === 'LOCKED' || seat.notes?.toLowerCase().includes('[locked]'))
-        );
-      }
+      const venueLayout = await venueSeatService.getVenueLayoutByVenueId(event.venue.id);
       setVenueSeats(venueLayout);
       setSuccess(`Loaded ${venueLayout.length} venue seats for ${event.venue.name}`);
     } catch (err: any) {
@@ -298,12 +293,7 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
     setError(null);
     try {
       const response = await venueSeatService.getSeatAvailability(scheduleId);
-      let seats = response.seats;
-      if (selectedEvent?.venue?.id === 'f2ca9b05-b1c6-4cf5-9083-1194543d5898') {
-        seats = seats.filter(
-          (seat: any) => !(seat.status === 'LOCKED' || seat.notes?.toLowerCase().includes('[locked]'))
-        );
-      }
+      const seats = response.seats;
       setSeatAvailability(seats);
       if (response.sharedAreas) {
         setSharedAreas(response.sharedAreas);
@@ -316,7 +306,7 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [selectedEvent]);
+  }, []);
 
   // Load schedules when event is selected
   const loadSchedules = useCallback(async (event: Event, preferredScheduleId?: string) => {
@@ -449,12 +439,6 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
           setError('Cannot generate seats: Event does not have a venue assigned');
           return;
         }
-      }
-
-      if (selectedEvent?.venue?.id === 'f2ca9b05-b1c6-4cf5-9083-1194543d5898') {
-        eventSeats = eventSeats.filter(
-          (seat: any) => !(seat.isBlocked || seat.notes?.toLowerCase().includes('[locked]'))
-        );
       }
 
       setSeats(eventSeats);
@@ -1779,7 +1763,8 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                               setSuccess(`Locked ${selectedSeats.length} seats`);
                               setSelectedSeats([]);
                               setMultiSelectMode(false);
-                              if (selectedEvent) loadVenueSeats(selectedEvent);
+                              if (selectedEvent) await loadVenueSeats(selectedEvent);
+                              if (selectedSchedule) await loadSeatAvailability(selectedSchedule.scheduleId);
                             } catch (err: any) {
                               setError(err.message || 'Failed to lock seats');
                             }
@@ -1801,7 +1786,8 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                               setSuccess(`Unlocked ${selectedSeats.length} seats`);
                               setSelectedSeats([]);
                               setMultiSelectMode(false);
-                              if (selectedEvent) loadVenueSeats(selectedEvent);
+                              if (selectedEvent) await loadVenueSeats(selectedEvent);
+                              if (selectedSchedule) await loadSeatAvailability(selectedSchedule.scheduleId);
                             } catch (err: any) {
                               setError(err.message || 'Failed to unlock seats');
                             }
@@ -2162,6 +2148,54 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                       <Divider />
                     </>
                   )}
+                  {/* Lock / unlock seat */}
+                  {seatActionDialog.seat.status === 'LOCKED' ? (
+                    <>
+                      <ListItem disablePadding>
+                        <ListItemButton
+                          onClick={async () => {
+                            try {
+                              await venueSeatService.unlockSeat(seatActionDialog.seat!.seatId);
+                              setSuccess('Seat unlocked successfully');
+                              closeSeatActionDialog();
+                              if (selectedSchedule) await loadSeatAvailability(selectedSchedule.scheduleId);
+                            } catch (err: any) {
+                              setError(err.message || 'Failed to unlock seat');
+                            }
+                          }}
+                        >
+                          <ListItemIcon sx={{ color: 'success.main' }}>
+                            <LockOpen />
+                          </ListItemIcon>
+                          <ListItemText primary="Unlock Seat" />
+                        </ListItemButton>
+                      </ListItem>
+                      <Divider />
+                    </>
+                  ) : seatActionDialog.seat.status === 'AVAILABLE' ? (
+                    <>
+                      <ListItem disablePadding>
+                        <ListItemButton
+                          onClick={async () => {
+                            try {
+                              await venueSeatService.lockSeat(seatActionDialog.seat!.seatId);
+                              setSuccess('Seat locked successfully');
+                              closeSeatActionDialog();
+                              if (selectedSchedule) await loadSeatAvailability(selectedSchedule.scheduleId);
+                            } catch (err: any) {
+                              setError(err.message || 'Failed to lock seat');
+                            }
+                          }}
+                        >
+                          <ListItemIcon sx={{ color: 'error.main' }}>
+                            <Lock />
+                          </ListItemIcon>
+                          <ListItemText primary="Lock Seat" />
+                        </ListItemButton>
+                      </ListItem>
+                      <Divider />
+                    </>
+                  ) : null}
                   {/* View seat details */}
                   <ListItem disablePadding>
                     <ListItemButton onClick={() => {
