@@ -81,7 +81,7 @@ public class AdminVenueSeatController {
                    .isPermanentHold(hold.getIsPermanent());
         } else {
             String notes = venueSeat.getNotes() != null ? venueSeat.getNotes().toLowerCase() : "";
-            if (notes.contains("[locked]")) {
+            if (notes.contains("[locked_by_admin]") || notes.contains("[locked]")) {
                 builder.status("LOCKED");
             } else if (notes.contains("[vip]")) {
                 builder.status("VIP_RESERVED");

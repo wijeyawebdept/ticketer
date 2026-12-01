@@ -50,6 +50,18 @@ public class VenueSeatService {
     private int defaultHoldDurationMinutes;
 
     /**
+     * Legacy "[LOCKED]" notes on this venue mark seats that physically do not exist.
+     * They are hidden from the public seat map but still visible to admins.
+     */
+    private static final String STRUCTURALLY_HIDDEN_VENUE_ID = "f2ca9b05-b1c6-4cf5-9083-1194543d5898";
+
+    /** Marker written when an admin locks a seat from the event seat management screens. */
+    private static final String ADMIN_LOCK_MARKER = "[LOCKED_BY_ADMIN]";
+
+    /** Legacy structural lock marker (seats hidden from the public map on STRUCTURALLY_HIDDEN_VENUE_ID). */
+    private static final String LEGACY_LOCK_MARKER = "[LOCKED]";
+
+    /**
      * Get all venue seats with their hard-coded layout
      */
     @Transactional(readOnly = true)
@@ -158,8 +170,13 @@ public class VenueSeatService {
                 seatStatus = SeatStatus.BOOKED.name();
             } else if (seatHoldMap.containsKey(seat.getSeatId())) {
                 seatStatus = "HELD"; // Seat is temporarily held
+            } else if (notes.contains("[locked_by_admin]")) {
+                seatStatus = "LOCKED"; // Admin lock shown as grey to everyone
             } else if (notes.contains("[locked]")) {
-                seatStatus = "LOCKED"; // Custom status for locked seats
+                // Legacy structural lock: hidden from the public map on this venue, still visible to admins
+                seatStatus = STRUCTURALLY_HIDDEN_VENUE_ID.equalsIgnoreCase(venueId.toString())
+                        ? "NOT_FOR_SALE"
+                        : "LOCKED";
             } else if (notes.contains("[vip]")) {
                 seatStatus = "VIP_RESERVED"; // Custom status for VIP seats
             } else {
@@ -561,26 +578,37 @@ public class VenueSeatService {
         VenueSeat seat = venueSeatRepository.findById(seatId)
                 .orElseThrow(() -> new RuntimeException("Seat not found: " + seatId));
 
-        // Add a note indicating the seat is locked
         String currentNotes = seat.getNotes() != null ? seat.getNotes() : "";
-        if (!currentNotes.contains("[LOCKED]")) {
-            seat.setNotes("[LOCKED] " + currentNotes);
+
+        // Structurally hidden seats keep their legacy marker so they stay invisible publicly
+        if (currentNotes.contains(LEGACY_LOCK_MARKER)) {
+            return;
+        }
+
+        if (!currentNotes.contains(ADMIN_LOCK_MARKER)) {
+            seat.setNotes(currentNotes.isEmpty() ? ADMIN_LOCK_MARKER : ADMIN_LOCK_MARKER + " " + currentNotes);
             venueSeatRepository.save(seat);
         }
     }
 
     /**
-     * Unlock a seat (allow booking)
+     * Unlock a seat (allow booking). Removes both admin locks and legacy structural locks.
      */
     @Transactional
     public void unlockSeat(String seatId) {
         VenueSeat seat = venueSeatRepository.findById(seatId)
                 .orElseThrow(() -> new RuntimeException("Seat not found: " + seatId));
 
-        // Remove the locked flag from notes
         String currentNotes = seat.getNotes() != null ? seat.getNotes() : "";
-        if (currentNotes.contains("[LOCKED]")) {
-            seat.setNotes(currentNotes.replace("[LOCKED] ", "").replace("[LOCKED]", ""));
+        String updatedNotes = currentNotes
+                .replace(ADMIN_LOCK_MARKER + " ", "")
+                .replace(ADMIN_LOCK_MARKER, "")
+                .replace(LEGACY_LOCK_MARKER + " ", "")
+                .replace(LEGACY_LOCK_MARKER, "")
+                .trim();
+
+        if (!updatedNotes.equals(currentNotes)) {
+            seat.setNotes(updatedNotes);
             venueSeatRepository.save(seat);
         }
     }

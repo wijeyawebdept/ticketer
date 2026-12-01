@@ -831,13 +831,15 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
                       {venueSeats.map((seat: VenueSeatData) => {
                         const status = seatStatuses.get(seat.seatId);
                         const isUnavailable = status && ['BOOKED', 'LOCKED', 'NOT_FOR_SALE', 'HELD', 'VIP_RESERVED'].includes(status.status) && !localSelectedSeats.has(seat.seatId) && !(status.status === 'HELD' && status.heldByUserId === user?.id);
+                        // Structurally hidden seats render transparently and never react to the pointer
+                        const isHiddenSeat = status?.status === 'NOT_FOR_SALE';
 
                         const isSelected = localSelectedSeats.has(seat.seatId);
 
                         return (
                           <g
                             key={seat.seatId}
-                            style={{ cursor: isUnavailable || isSalesClosed ? 'not-allowed' : 'pointer' }}
+                            style={{ cursor: isHiddenSeat ? 'default' : isUnavailable || isSalesClosed ? 'not-allowed' : 'pointer' }}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleSeatClick(seat, e);
@@ -859,8 +861,8 @@ export const VenueSeatMap: React.FC<VenueSeatMapProps> = ({
                               strokeWidth={isSelected ? '2.5' : '1.5'}
                               className="seat-circle"
                               style={{
-                                pointerEvents: isPanning.current ? 'none' : 'auto',
-                                cursor: isUnavailable || isSalesClosed ? 'not-allowed' : 'pointer'
+                                pointerEvents: isPanning.current || isHiddenSeat ? 'none' : 'auto',
+                                cursor: isHiddenSeat ? 'default' : isUnavailable || isSalesClosed ? 'not-allowed' : 'pointer'
                               }}
                               onMouseDown={(e) => {
                                 e.stopPropagation();

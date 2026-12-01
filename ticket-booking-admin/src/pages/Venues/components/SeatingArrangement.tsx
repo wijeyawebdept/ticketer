@@ -109,7 +109,7 @@ const SeatingArrangement: React.FC = () => {
       if (seat.status === 'BOOKED') {
         return { status: 'Sold', color: '#ff5722' }; // Orange-red for sold
       }
-      if (seat.status === 'LOCKED') {
+      if (seat.status === 'LOCKED' || seat.status === 'NOT_FOR_SALE') {
         return { status: 'Locked', color: '#6c757d' }; // Gray
       }
       if (seat.status === 'VIP_RESERVED') {
@@ -129,7 +129,7 @@ const SeatingArrangement: React.FC = () => {
     }
 
     // Fallback to checking notes (for layout-only view)
-    if (notes.includes('[locked]')) {
+    if (notes.includes('[locked_by_admin]') || notes.includes('[locked]')) {
       return { status: 'Locked', color: '#6c757d' }; // Gray
     }
 

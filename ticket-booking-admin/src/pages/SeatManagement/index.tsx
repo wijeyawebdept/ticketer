@@ -207,6 +207,9 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
       if (status === 'LOCKED') {
         return { status: 'Locked', color: '#6c757d' }; // Gray
       }
+      if (status === 'NOT_FOR_SALE') {
+        return { status: 'Hidden (Not For Sale)', color: '#6c757d' }; // Gray, invisible to customers
+      }
       if (status === 'VIP_RESERVED') {
         if (categoryName.includes('platinum') || notes.includes('platinum')) {
           return { status: 'VIP Platinum', color: '#8bc34a' }; // Light green
@@ -223,8 +226,11 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
     }
 
     // Fallback to checking notes (for layout-only view)
+    if (notes.includes('[locked_by_admin]')) {
+      return { status: 'Locked', color: '#6c757d' }; // Gray admin lock
+    }
     if (notes.includes('[locked]')) {
-      return { status: 'Locked', color: '#6c757d' }; // Gray
+      return { status: 'Locked', color: '#6c757d' }; // Gray structural lock
     }
     if (notes.includes('[vip]')) {
       if (categoryName.includes('platinum') || seat.category.categoryName === 'VIP Platinum') {
@@ -1107,7 +1113,7 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                   <Grid item xs={6} sm={4} md={2}>
                     <Box sx={{ textAlign: 'center' }}>
                       <Typography variant="h5" fontWeight="bold" sx={{ color: '#9e9e9e' }}>
-                        {seatAvailability.filter(s => s.status === 'LOCKED').length}
+                        {seatAvailability.filter(s => s.status === 'LOCKED' || s.status === 'NOT_FOR_SALE').length}
                       </Typography>
                       <Typography variant="caption" color="text.secondary">
                         Locked
@@ -1478,6 +1484,7 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                                   color={
                                     availabilityInfo.status === 'BOOKED' ? 'error.main' :
                                       availabilityInfo.status === 'HELD' ? 'warning.main' :
+                                        availabilityInfo.status === 'LOCKED' || availabilityInfo.status === 'NOT_FOR_SALE' ? 'text.secondary' :
                                         'success.main'
                                   }
                                 >
@@ -2038,7 +2045,7 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                     color={
                       seatActionDialog.seat.status === 'BOOKED' ? 'error' :
                         seatActionDialog.seat.status === 'HELD' ? 'warning' :
-                          seatActionDialog.seat.status === 'LOCKED' ? 'default' :
+                          seatActionDialog.seat.status === 'LOCKED' || seatActionDialog.seat.status === 'NOT_FOR_SALE' ? 'default' :
                             seatActionDialog.seat.status === 'VIP_RESERVED' ? 'secondary' :
                               'success'
                     }
@@ -2074,10 +2081,10 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                     {seatActionDialog.seat.category.categoryName} - LKR {seatActionDialog.seat.category.basePrice?.toLocaleString()}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    {seatActionDialog.seat.notes?.toLowerCase().includes('[locked]') && 'Status: LOCKED'}
+                    {(seatActionDialog.seat.notes?.toLowerCase().includes('[locked_by_admin]') || seatActionDialog.seat.notes?.toLowerCase().includes('[locked]')) && 'Status: LOCKED'}
                     {seatActionDialog.seat.notes?.toLowerCase().includes('[vip]') && 'Status: VIP RESERVED'}
                     {seatActionDialog.seat.isAccessible && ' ( Accessible)'}
-                    {!seatActionDialog.seat.notes?.toLowerCase().includes('[locked]') && !seatActionDialog.seat.notes?.toLowerCase().includes('[vip]') && 'Status: AVAILABLE'}
+                    {!seatActionDialog.seat.notes?.toLowerCase().includes('[locked_by_admin]') && !seatActionDialog.seat.notes?.toLowerCase().includes('[locked]') && !seatActionDialog.seat.notes?.toLowerCase().includes('[vip]') && 'Status: AVAILABLE'}
                   </Typography>
                 </>
               ) : (
@@ -2149,7 +2156,7 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                     </>
                   )}
                   {/* Lock / unlock seat */}
-                  {seatActionDialog.seat.status === 'LOCKED' ? (
+                  {seatActionDialog.seat.status === 'LOCKED' || seatActionDialog.seat.status === 'NOT_FOR_SALE' ? (
                     <>
                       <ListItem disablePadding>
                         <ListItemButton
@@ -2265,7 +2272,7 @@ const SeatManagement: React.FC<SeatManagementProps> = ({
                       <Divider />
 
                       {/* Lock/Unlock Seat */}
-                      {(seatActionDialog.seat as VenueSeat).notes?.toLowerCase().includes('[locked]') ? (
+                      {(seatActionDialog.seat as VenueSeat).notes?.toLowerCase().includes('[locked_by_admin]') || (seatActionDialog.seat as VenueSeat).notes?.toLowerCase().includes('[locked]') ? (
                         <ListItem disablePadding>
                           <ListItemButton onClick={async () => {
                             try {

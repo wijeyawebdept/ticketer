@@ -437,7 +437,7 @@ public class EventReportServiceImpl implements EventReportService {
                 status = "BOOKED";
             } else if (bookedSeatIds.contains(seat.getSeatId()) || seatHoldMap.containsKey(seat.getSeatId())) {
                 status = "TEMPORARY_HOLD";
-            } else if (notes.contains("[locked]")) {
+            } else if (notes.contains("[locked_by_admin]") || notes.contains("[locked]")) {
                 status = "LOCKED";
             } else if (notes.contains("[vip]")) {
                 status = "VIP_RESERVED";

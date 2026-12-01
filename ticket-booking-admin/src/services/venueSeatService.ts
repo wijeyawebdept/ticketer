@@ -13,7 +13,7 @@ export interface SeatDTO {
   yPosition: number;
   isAisleSeat: boolean;
   isAccessible: boolean;
-  status: 'AVAILABLE' | 'BOOKED' | 'HELD' | 'LOCKED' | 'VIP_RESERVED';
+  status: 'AVAILABLE' | 'BOOKED' | 'HELD' | 'LOCKED' | 'NOT_FOR_SALE' | 'VIP_RESERVED';
   currentPrice: number;
   notes?: string;
   // Hold/Booking information for admin view
