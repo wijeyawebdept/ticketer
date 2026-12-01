@@ -118,6 +118,7 @@ const SeatSelectionPage: React.FC = () => {
   const [sharedAreaSelections, setSharedAreaSelections] = useState<SharedAreaSelection[]>([]);
 
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const [redirectSummary, setRedirectSummary] = useState<{ seats: string[]; areas: string[]; total: number } | null>(null);
   const isRestoredRef = React.useRef(false);
 
   const getOrCreateGuestId = (): string => {
@@ -412,67 +413,96 @@ const SeatSelectionPage: React.FC = () => {
     if (!eventScheduleId || isRestoredRef.current) return;
     isRestoredRef.current = true;
 
-    // 1. Check if returning from login modal redirect
-    const pendingSeatBookingStr = sessionStorage.getItem('pendingSeatBooking');
-    if (pendingSeatBookingStr && isAuthenticated()) {
+    // Seats that were sold (or otherwise became unselectable) must not be restored
+    const keepSelectableSeats = async (seatIds: string[]): Promise<string[]> => {
+      if (!seatIds || seatIds.length === 0) return [];
       try {
-        const pendingData = JSON.parse(pendingSeatBookingStr);
-        if (pendingData.eventScheduleId === eventScheduleId) {
-          if (pendingData.selectedSeats && pendingData.selectedSeats.length > 0) {
-            setSelectedSeats(pendingData.selectedSeats);
-            calculateTotalPrice(pendingData.selectedSeats);
-          }
-          if (pendingData.sharedAreaSelections && pendingData.sharedAreaSelections.length > 0) {
-            setSharedAreaSelections(pendingData.sharedAreaSelections);
-          }
-          if (pendingData.autoOpenPaymentModal) {
-            setPaymentModalOpen(true);
-            setIsCollapsed(true);
-          }
-          sessionStorage.removeItem('pendingSeatBooking');
-          return;
-        }
-      } catch (error) {
-        sessionStorage.removeItem('pendingSeatBooking');
+        const response = await venueSeatService.getSeatAvailability(eventScheduleId);
+        const selectable = new Set(
+          response.seats
+            .filter(seat => seat.status === 'AVAILABLE' || seat.status === 'HELD')
+            .map(seat => seat.seatId)
+        );
+        return seatIds.filter(id => selectable.has(id));
+      } catch {
+        return seatIds;
       }
-    }
+    };
 
-    // 2. Otherwise restore from active session selection (e.g. browser refresh F5)
-    const savedActiveStr = sessionStorage.getItem(`ticketer_active_selection_${eventScheduleId}`);
-    if (savedActiveStr) {
-      try {
-        const saved = JSON.parse(savedActiveStr);
-        if (saved.eventScheduleId === eventScheduleId) {
-          let stillHolding = false;
-          let remainingTimer = 0;
-          if (saved.isHolding && saved.holdExpiresAt) {
-            const remainingSec = Math.floor((saved.holdExpiresAt - Date.now()) / 1000);
-            if (remainingSec > 0) {
-              stillHolding = true;
-              remainingTimer = remainingSec;
+    const restoreSelection = async () => {
+      // 1. Check if returning from login modal redirect
+      const pendingSeatBookingStr = sessionStorage.getItem('pendingSeatBooking');
+      if (pendingSeatBookingStr && isAuthenticated()) {
+        try {
+          const pendingData = JSON.parse(pendingSeatBookingStr);
+          if (pendingData.eventScheduleId === eventScheduleId) {
+            const pendingAreas = pendingData.sharedAreaSelections || [];
+            const validSeats = await keepSelectableSeats(pendingData.selectedSeats || []);
+            if (validSeats.length > 0) {
+              setSelectedSeats(validSeats);
+              calculateTotalPrice(validSeats);
+            }
+            if (pendingAreas.length > 0) {
+              setSharedAreaSelections(pendingAreas);
+            }
+            if (pendingData.autoOpenPaymentModal && (validSeats.length > 0 || pendingAreas.length > 0)) {
+              setPaymentModalOpen(true);
+              setIsCollapsed(true);
+            }
+            sessionStorage.removeItem('pendingSeatBooking');
+            return;
+          }
+        } catch (error) {
+          sessionStorage.removeItem('pendingSeatBooking');
+        }
+      }
+
+      // 2. Otherwise restore from active session selection (e.g. browser refresh F5)
+      const savedActiveStr = sessionStorage.getItem(`ticketer_active_selection_${eventScheduleId}`);
+      if (savedActiveStr) {
+        try {
+          const saved = JSON.parse(savedActiveStr);
+          if (saved.eventScheduleId === eventScheduleId) {
+            const savedAreas = saved.sharedAreaSelections || [];
+            const validSeats = await keepSelectableSeats(saved.selectedSeats || []);
+            if (validSeats.length > 0) {
+              setSelectedSeats(validSeats);
+              calculateTotalPrice(validSeats);
+            }
+            if (savedAreas.length > 0) {
+              setSharedAreaSelections(savedAreas);
+            }
+
+            let stillHolding = false;
+            let remainingTimer = 0;
+            if (saved.isHolding && saved.holdExpiresAt && validSeats.length > 0) {
+              const remainingSec = Math.floor((saved.holdExpiresAt - Date.now()) / 1000);
+              if (remainingSec > 0) {
+                stillHolding = true;
+                remainingTimer = remainingSec;
+              }
+            }
+            if (stillHolding) {
+              setIsHolding(true);
+              setHoldTimer(remainingTimer);
+            }
+            if (saved.paymentModalOpen && (validSeats.length > 0 || savedAreas.length > 0)) {
+              setPaymentModalOpen(true);
+              setIsCollapsed(true);
+            }
+
+            // Nothing could be restored (e.g. seats already sold after payment) - drop the stale entry
+            if (validSeats.length === 0 && savedAreas.length === 0) {
+              sessionStorage.removeItem(`ticketer_active_selection_${eventScheduleId}`);
             }
           }
-
-          if (saved.selectedSeats && saved.selectedSeats.length > 0) {
-            setSelectedSeats(saved.selectedSeats);
-            calculateTotalPrice(saved.selectedSeats);
-          }
-          if (saved.sharedAreaSelections && saved.sharedAreaSelections.length > 0) {
-            setSharedAreaSelections(saved.sharedAreaSelections);
-          }
-          if (stillHolding) {
-            setIsHolding(true);
-            setHoldTimer(remainingTimer);
-          }
-          if (saved.paymentModalOpen) {
-            setPaymentModalOpen(true);
-            setIsCollapsed(true);
-          }
+        } catch (err) {
+          console.warn('Could not restore active seat selection from session storage:', err);
         }
-      } catch (err) {
-        console.warn('Could not restore active seat selection from session storage:', err);
       }
-    }
+    };
+
+    restoreSelection();
   }, [eventScheduleId, isAuthenticated, calculateTotalPrice]);
 
   // Persist seat selection and checkout modal state to sessionStorage
@@ -707,10 +737,25 @@ const SeatSelectionPage: React.FC = () => {
       // store sessionId so return page can verify
       localStorage.setItem('mpgs_sessionId', sessionResponse.sessionId);
 
+      // Snapshot what is about to be cleared so the redirect view still shows
+      // the real seats and total while the gateway loads.
+      setRedirectSummary({
+        seats: [...selectedSeats],
+        areas: sharedAreaSelections.map(s => `${s.categoryName} (x${s.ticketCount})`),
+        total: finalAmount,
+      });
       setIsRedirecting(true);
       await paymentService.loadMPGSScript(sessionResponse.checkoutScriptUrl);
 
       setPaymentModalOpen(false);
+      // Clear local selection so the persistence effect cannot re-save it after we
+      // hand the seats over to the payment gateway (otherwise the summary reappears
+      // when the user navigates back to this page).
+      setIsHolding(false);
+      setHoldTimer(0);
+      setSelectedSeats([]);
+      setSharedAreaSelections([]);
+      setSelectedSeatDetails([]);
       if (eventScheduleId) {
         sessionStorage.removeItem(`ticketer_active_selection_${eventScheduleId}`);
       }
@@ -772,23 +817,21 @@ const SeatSelectionPage: React.FC = () => {
                   <strong>{eventDetails.date} • {eventDetails.time}</strong>
                 </div>
               )}
-              {selectedSeats.length > 0 && (
+              {redirectSummary && redirectSummary.seats.length > 0 && (
                 <div className="summary-item">
                   <span>{t('selectedSeatsLabel', 'Selected Seats:')}</span>
-                  <strong>{selectedSeats.join(', ')}</strong>
+                  <strong>{redirectSummary.seats.join(', ')}</strong>
                 </div>
               )}
-              {sharedAreaSelections.length > 0 && (
+              {redirectSummary && redirectSummary.areas.length > 0 && (
                 <div className="summary-item">
                   <span>{t('ticketsLabel', 'Tickets:')}</span>
-                  <strong>
-                    {sharedAreaSelections.map(s => `${s.categoryName} (x${s.ticketCount})`).join(', ')}
-                  </strong>
+                  <strong>{redirectSummary.areas.join(', ')}</strong>
                 </div>
               )}
               <div className="summary-item">
                 <span>{t('totalAmountLabel', 'Total Amount:')}</span>
-                <strong>{formatCurrency(totalPrice + 100)}</strong>
+                <strong>{formatCurrency(redirectSummary?.total ?? totalPrice + handlingFee)}</strong>
               </div>
             </div>
             <button 

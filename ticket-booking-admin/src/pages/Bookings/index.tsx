@@ -27,6 +27,8 @@ import { toast } from 'react-toastify';
 import { exportToExcel, exportToCSV } from '../../utils/exportUtils';
 import { FileDownload as DownloadIcon } from '@mui/icons-material';
 
+const SRI_LANKA_TIME_ZONE = 'Asia/Colombo';
+
 const Bookings: React.FC = () => {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [totalBookings, setTotalBookings] = useState<number>(0);
@@ -159,6 +161,25 @@ const Bookings: React.FC = () => {
     }
   };
 
+  const formatBookingDate = (dateValue?: string) => {
+    if (!dateValue) return 'N/A';
+    return new Date(dateValue).toLocaleDateString('en-GB', {
+      timeZone: SRI_LANKA_TIME_ZONE,
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    });
+  };
+
+  const formatBookingTime = (dateValue?: string) => {
+    if (!dateValue) return 'N/A';
+    return new Date(dateValue).toLocaleTimeString('en-US', {
+      timeZone: SRI_LANKA_TIME_ZONE,
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  };
+
   const prepareExportData = () => {
     return bookings.map(b => {
       const sched = b.eventSchedule || b.event?.eventSchedules?.find((s: any) => s.scheduleId === b.scheduleId);
@@ -174,8 +195,8 @@ const Bookings: React.FC = () => {
         'NIC / ID': b.customerNic || b.user?.nic || 'N/A',
         'Tickets': b.ticketCount || b.numberOfTickets || 0,
         'Total Amount (Rs.)': b.totalAmount || 0,
-        'Booking Date': b.bookingTime ? new Date(b.bookingTime).toLocaleDateString() : 'N/A',
-        'Booking Time': b.bookingTime ? new Date(b.bookingTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A',
+        'Booking Date': formatBookingDate(b.bookingTime),
+        'Booking Time': formatBookingTime(b.bookingTime),
         'Status': b.status
       };
     });
@@ -281,7 +302,7 @@ const Bookings: React.FC = () => {
       headerName: 'Date', 
       width: 110, 
       valueFormatter: (params: any) => {
-        return params.value ? new Date(params.value).toLocaleDateString() : 'N/A';
+        return formatBookingDate(params.value);
       }
     },
     { 
@@ -290,7 +311,7 @@ const Bookings: React.FC = () => {
       width: 100, 
       valueGetter: (params) => params.row.bookingTime,
       valueFormatter: (params: any) => {
-        return params.value ? new Date(params.value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A';
+        return formatBookingTime(params.value);
       }
     },
     { 
