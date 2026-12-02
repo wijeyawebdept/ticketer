@@ -65,6 +65,7 @@ const EventDetails: React.FC = () => {
   const [validationModalOpen, setValidationModalOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const [redirectTotal, setRedirectTotal] = useState<number>(0);
   const [snackbarMessage, setSnackbarMessage] = useState('');
   const [snackbarOpen, setSnackbarOpen] = useState(false);
   const [countdownText, setCountdownText] = useState<string>('');
@@ -105,6 +106,21 @@ const EventDetails: React.FC = () => {
       if (cutoffIntervalRef.current) clearInterval(cutoffIntervalRef.current);
     };
   }, [event?.ticketCutoffTime]);
+
+  // Leaving the page with a pending checkout means it was abandoned (e.g. the
+  // gateway lightbox was dismissed and the user navigated away) - release the
+  // seats instead of leaving them reserved until the server-side sweep.
+  useEffect(() => {
+    return () => {
+      const abandonedBookingId = localStorage.getItem('ticketer_pending_booking_id');
+      if (abandonedBookingId) {
+        paymentService
+          .cancelPayment(abandonedBookingId)
+          .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
+          .catch(() => {});
+      }
+    };
+  }, []);
 
   // Check if venue has seating layout
   useEffect(() => {
@@ -155,6 +171,19 @@ const EventDetails: React.FC = () => {
 
       try {
         setLoading(true);
+
+        // Release any pending (unpaid) booking left over from an abandoned or
+        // cancelled checkout so its tickets are not counted as booked here.
+        const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
+        if (pendingBookingId) {
+          try {
+            await paymentService.cancelPayment(pendingBookingId);
+            localStorage.removeItem('ticketer_pending_booking_id');
+          } catch {
+            // Kept in storage so the next visit retries; the sweep is the fallback
+          }
+        }
+
         const eventData = await EventService.getPublicEventById(id);
         setEvent(eventData);
         
@@ -465,6 +494,9 @@ const EventDetails: React.FC = () => {
     const promoDiscount = promoDiscountAmount || 0;
     const finalAmount = Math.max(0, calculateTotal() - promoDiscount + handlingFee);
 
+    // Snapshot the amount so the redirect view keeps showing it after the
+    // ticket quantities below are cleared.
+    setRedirectTotal(finalAmount);
     setIsRedirecting(true);
     setCheckoutModalOpen(false);
 
@@ -530,6 +562,16 @@ const EventDetails: React.FC = () => {
       const sessionResponse = await paymentService.initiatePayment(paymentRequest);
 
       localStorage.setItem('mpgs_sessionId', sessionResponse.sessionId);
+      localStorage.setItem('ticketer_pending_booking_id', sessionResponse.bookingId);
+
+      // Clear the ticket selection so returning to this page after payment
+      // doesn't restore the purchased quantities in the dropdowns.
+      setTicketQuantities({});
+      try {
+        const existing = JSON.parse(sessionStorage.getItem(`event_selection_${id}`) || '{}');
+        delete existing.ticketQuantities;
+        sessionStorage.setItem(`event_selection_${id}`, JSON.stringify(existing));
+      } catch (err) {}
 
       await paymentService.loadMPGSScript(sessionResponse.checkoutScriptUrl);
 
@@ -639,12 +681,23 @@ const EventDetails: React.FC = () => {
               )}
               <div className="summary-item">
                 <span>Total Amount:</span>
-                <strong>{(calculateTotal() + 100).toLocaleString()} LKR</strong>
+                <strong>{(redirectTotal > 0 ? redirectTotal : calculateTotal() + handlingFee).toLocaleString()} LKR</strong>
               </div>
             </div>
             <button 
               className="redirection-back-btn" 
-              onClick={() => {
+              onClick={async () => {
+                // The gateway lightbox can be dismissed without hitting cancelUrl,
+                // so release the pending booking here before returning to checkout.
+                const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
+                if (pendingBookingId) {
+                  try {
+                    await paymentService.cancelPayment(pendingBookingId);
+                    localStorage.removeItem('ticketer_pending_booking_id');
+                  } catch {
+                    // Kept in storage - released by the server-side sweep or the next visit
+                  }
+                }
                 setIsRedirecting(false);
                 setCheckoutModalOpen(true);
               }}

@@ -37,9 +37,18 @@ const PaymentSuccess: React.FC = () => {
   useEffect(() => {
     const verifyPayment = async () => {
       try {
+        const effectiveBookingId = bookingId || localStorage.getItem('ticketer_pending_booking_id');
         let result;
-        if (bookingId) {
-          result = await paymentService.verifyPaymentByBooking(bookingId, resultIndicator);
+
+        if (effectiveBookingId) {
+          result = await paymentService.verifyPaymentByBooking(effectiveBookingId, resultIndicator);
+          // Mobile browsers often reopen the gateway return URL (3DS app-switch,
+          // back-forward cache). If the first check is inconclusive, retry once
+          // before reporting failure.
+          if (!result.success && result.status === 'ERROR') {
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            result = await paymentService.verifyPaymentByBooking(effectiveBookingId, resultIndicator);
+          }
         } else if (sessionId) {
           result = await paymentService.verifyPayment(sessionId);
           localStorage.removeItem('mpgs_sessionId');
@@ -51,20 +60,41 @@ const PaymentSuccess: React.FC = () => {
 
         setVerificationResult(result);
         if (result.success) {
-          // Booking is confirmed - drop any leftover seat-selection state so the
-          // seat selection page doesn't restore sold seats if the user navigates back.
+          // Booking is confirmed - a pending-booking marker is no longer needed.
+          localStorage.removeItem('ticketer_pending_booking_id');
+          // Drop any leftover seat/ticket-selection state so the selection
+          // pages don't restore purchased seats or ticket quantities if the
+          // user navigates back.
           try {
             Object.keys(sessionStorage)
-              .filter(key => key.startsWith('ticketer_active_selection_') || key === 'pendingSeatBooking')
+              .filter(
+                key =>
+                  key.startsWith('ticketer_active_selection_') ||
+                  key.startsWith('event_selection_') ||
+                  key === 'pendingSeatBooking'
+              )
               .forEach(key => sessionStorage.removeItem(key));
           } catch {
             // sessionStorage unavailable - nothing to clean up
           }
         } else {
           setError(result.message || 'Payment verification failed');
+          // Release seats only when the gateway explicitly declined the payment.
+          // An inconclusive ERROR may still settle as successful, so cancelling
+          // then would wrongly void a paid booking.
+          if (result.status === 'FAILED') {
+            const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
+            if (pendingBookingId) {
+              paymentService
+                .cancelPayment(pendingBookingId)
+                // Keep the marker on failure so a later visit retries the release
+                .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
+                .catch(() => {});
+            }
+          }
         }
       } catch (err: any) {
-        setError('Failed to verify payment. Please contact support.');
+        setError('Failed to verify payment. Please try again or contact support.');
       } finally {
         setLoading(false);
       }

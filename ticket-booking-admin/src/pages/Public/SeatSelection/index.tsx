@@ -119,6 +119,7 @@ const SeatSelectionPage: React.FC = () => {
 
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [redirectSummary, setRedirectSummary] = useState<{ seats: string[]; areas: string[]; total: number } | null>(null);
+  const [pendingPaymentResolved, setPendingPaymentResolved] = useState(false);
   const isRestoredRef = React.useRef(false);
 
   const getOrCreateGuestId = (): string => {
@@ -216,6 +217,55 @@ const SeatSelectionPage: React.FC = () => {
       fetchEventDetails(eventScheduleId);
     }
   }, [eventScheduleId, fetchEventDetails]);
+
+  // If the user is back on the seat map after abandoning/cancelling a checkout
+  // (browser back, closed gateway tab, "Cancel & Return"), release the pending
+  // booking's seats immediately instead of waiting for the server-side sweep.
+  useEffect(() => {
+    const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
+    if (!pendingBookingId) {
+      setPendingPaymentResolved(true);
+      return;
+    }
+    paymentService
+      .cancelPayment(pendingBookingId)
+      .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
+      // Keep the marker on failure so the next visit retries the release
+      .catch(() => {})
+      .finally(() => setPendingPaymentResolved(true));
+  }, []);
+
+  // Leaving the page with a pending checkout means it was abandoned (e.g. the
+  // gateway lightbox was dismissed and the user navigated away) - release the
+  // seats instead of leaving them as BOOKED until the server-side sweep.
+  useEffect(() => {
+    return () => {
+      const abandonedBookingId = localStorage.getItem('ticketer_pending_booking_id');
+      if (abandonedBookingId) {
+        paymentService
+          .cancelPayment(abandonedBookingId)
+          .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
+          .catch(() => {});
+      }
+    };
+  }, []);
+
+  // "Cancel & Return" from the gateway screen: the desktop lightbox can be
+  // dismissed without ever hitting the gateway's cancelUrl, so release the
+  // pending booking's seats here before dropping back to the seat map.
+  const handleCancelRedirect = async () => {
+    const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
+    if (pendingBookingId) {
+      try {
+        await paymentService.cancelPayment(pendingBookingId);
+        localStorage.removeItem('ticketer_pending_booking_id');
+      } catch {
+        // Kept in storage - released by the server-side sweep or the next visit
+      }
+    }
+    setRedirectSummary(null);
+    setIsRedirecting(false);
+  };
 
   useEffect(() => {
     const hasSharedAreaTickets = sharedAreaSelections.reduce((sum, s) => sum + s.ticketCount, 0) > 0;
@@ -736,6 +786,9 @@ const SeatSelectionPage: React.FC = () => {
 
       // store sessionId so return page can verify
       localStorage.setItem('mpgs_sessionId', sessionResponse.sessionId);
+      // remember the pending booking so an abandoned/cancelled checkout can
+      // release its seats as soon as the user lands back on the site
+      localStorage.setItem('ticketer_pending_booking_id', sessionResponse.bookingId);
 
       // Snapshot what is about to be cleared so the redirect view still shows
       // the real seats and total while the gateway loads.
@@ -836,7 +889,7 @@ const SeatSelectionPage: React.FC = () => {
             </div>
             <button 
               className="redirection-back-btn" 
-              onClick={() => setIsRedirecting(false)}
+              onClick={handleCancelRedirect}
             >
               {t('cancelReturn', 'Cancel & Return')}
             </button>
@@ -1036,17 +1089,23 @@ const SeatSelectionPage: React.FC = () => {
           </Box>
 
       <div className="seat-map-section" ref={seatMapRef}>
-        <VenueSeatMap
-          venueId={venueId}
-          eventScheduleId={eventScheduleId!}
-          onSeatSelect={handleSeatSelect}
-          onSharedAreaSelect={handleSharedAreaSelect}
-          selectedSeats={selectedSeats}
-          bookedSeats={[]}
-          isHolding={isHolding}
-          ticketMode={eventDetailsFromState?.ticketMode}
-          isSalesClosed={isSalesClosed}
-        />
+        {pendingPaymentResolved ? (
+          <VenueSeatMap
+            venueId={venueId}
+            eventScheduleId={eventScheduleId!}
+            onSeatSelect={handleSeatSelect}
+            onSharedAreaSelect={handleSharedAreaSelect}
+            selectedSeats={selectedSeats}
+            bookedSeats={[]}
+            isHolding={isHolding}
+            ticketMode={eventDetailsFromState?.ticketMode}
+            isSalesClosed={isSalesClosed}
+          />
+        ) : (
+          <Box sx={{ display: 'flex', justifyContent: 'center', py: 10 }}>
+            <CircularProgress sx={{ color: '#ff1955' }} />
+          </Box>
+        )}
       </div>
 
       {!paymentModalOpen && showBookingSummary && (selectedSeats.length > 0 || sharedAreaSelections.length > 0) && (

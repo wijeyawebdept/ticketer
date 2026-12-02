@@ -108,4 +108,8 @@ public interface BookingRepository extends JpaRepository<Booking, UUID>, JpaSpec
     // Used when permanently deleting a user (recycle bin) - their bookings are kept
     // for revenue/audit history but detached from the user record being removed.
     List<Booking> findByUser_Id(UUID userId);
+
+    // Superseded checkout attempts - cancelled when the same user starts a new
+    // checkout for the same event, so their seats are released immediately.
+    List<Booking> findByUser_IdAndEvent_EventIdAndStatus(UUID userId, UUID eventId, Booking.BookingStatus status);
 }

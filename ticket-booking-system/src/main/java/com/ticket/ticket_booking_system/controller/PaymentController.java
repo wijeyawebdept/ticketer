@@ -58,6 +58,10 @@ public class PaymentController {
         try {
             UUID userId = extractUserIdFromAuth(authentication);
 
+            // A new checkout supersedes any abandoned attempts for this event -
+            // release their seats now instead of waiting for the stale-booking sweep.
+            bookingService.cancelSupersededPendingBookings(userId, request.getEventId());
+
             booking = bookingService.createPendingBooking(userId, request);
 
             // Embed bookingId in returnUrl so MPGS sends it back in the redirect URL.
@@ -366,7 +370,25 @@ public class PaymentController {
                     transaction.getTransactionReference(), newStatus, rawResponse);
 
             if (isSuccess) {
-                Booking confirmedBooking = bookingService.confirmBookingAfterPayment(bookingId);
+                // Mobile browsers can hit the return URL more than once, and the webhook
+                // may confirm concurrently - treat an already-confirmed booking as success
+                // instead of failing the whole verification.
+                Booking confirmedBooking;
+                try {
+                    confirmedBooking = bookingService.confirmBookingAfterPayment(bookingId);
+                } catch (RuntimeException confirmEx) {
+                    Booking current = bookingService.getBookingByIdWithDetails(bookingId);
+                    if (current.getStatus() == Booking.BookingStatus.CONFIRMED) {
+                        confirmedBooking = current;
+                    } else if (current.getStatus() == Booking.BookingStatus.CANCELLED) {
+                        // The stale sweep released this booking just before the gateway
+                        // captured the payment - revive and confirm rather than failing.
+                        bookingService.reviveCancelledBookingForPayment(bookingId);
+                        confirmedBooking = bookingService.confirmBookingAfterPayment(bookingId);
+                    } else {
+                        throw confirmEx;
+                    }
+                }
 
                 // Build receipt details from the fully-loaded confirmedBooking
                 String eventName = confirmedBooking.getEvent() != null ? confirmedBooking.getEvent().getName() : "N/A";
@@ -471,10 +493,30 @@ public class PaymentController {
 
         } catch (Exception e) {
             log.error("Payment verification by booking error: {}", e.getMessage(), e);
+
+            // The payment may actually have gone through (e.g. the browser hit the return
+            // URL twice and a concurrent verification/webhook already confirmed the
+            // booking). Report success instead of a false failure.
+            try {
+                Booking latest = bookingService.getBookingByIdWithDetails(bookingId);
+                if (latest.getStatus() == Booking.BookingStatus.CONFIRMED) {
+                    return ResponseEntity.ok(PaymentVerificationResponse.builder()
+                            .success(true)
+                            .status("SUCCESS")
+                            .bookingId(latest.getBookingId())
+                            .bookingReference(latest.getBookingReference())
+                            .amount(latest.getTotalAmount())
+                            .message("Payment successful! Your booking is confirmed.")
+                            .build());
+                }
+            } catch (Exception ignored) {
+                // fall through to the generic response below
+            }
+
             return ResponseEntity.ok(PaymentVerificationResponse.builder()
                     .success(false)
                     .status("ERROR")
-                    .message("Failed to verify payment. Please try again or contact support.")
+                    .message("We could not confirm your payment yet. Please check your bookings or try again in a moment.")
                     .build());
         }
     }

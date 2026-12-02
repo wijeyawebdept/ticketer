@@ -20,11 +20,18 @@ const PaymentCancel: React.FC = () => {
 
   useEffect(() => {
     const cancelBackendBooking = async () => {
-      if (bookingId) {
+      // Prefer the bookingId MPGS appended to the cancel URL; fall back to the
+      // pending-booking marker saved before the gateway redirect.
+      const pendingBookingId = bookingId || localStorage.getItem('ticketer_pending_booking_id');
+      if (pendingBookingId) {
         setIsCancelling(true);
         try {
-          await paymentService.cancelPayment(bookingId);
-          console.log(`Booking ${bookingId} cancelled successfully.`);
+          await paymentService.cancelPayment(pendingBookingId);
+          // Only clear the marker once the release actually succeeded, so a
+          // failed call is retried the next time the user visits the site.
+          localStorage.removeItem('ticketer_pending_booking_id');
+          localStorage.removeItem('mpgs_sessionId');
+          console.log(`Booking ${pendingBookingId} cancelled successfully.`);
         } catch (error) {
           console.error("Failed to cancel booking on the backend", error);
         } finally {

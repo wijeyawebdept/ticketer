@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.ticket.ticket_booking_system.dto.request.InitiatePaymentRequest;
 import com.ticket.ticket_booking_system.dto.request.ValidatePromoCodeRequest;
 import com.ticket.ticket_booking_system.dto.response.BookingResponse;
+import com.ticket.ticket_booking_system.dto.response.MPGSPaymentResult;
 import com.ticket.ticket_booking_system.dto.response.ValidatePromoCodeResponse;
 import com.ticket.ticket_booking_system.entity.Booking;
 import com.ticket.ticket_booking_system.entity.BookingSeat;
@@ -56,12 +57,14 @@ public class BookingService {
     private final UserRepository userRepository;
     private final VenueSeatRepository venueSeatRepository;
     private final TransactionRepository transactionRepository;
+    private final TransactionService transactionService;
+    private final MPGSPaymentService mpgsPaymentService;
     private final EmailService emailService;
     private final AdminAuditService auditService;
     private final TicketCategoryRepository ticketCategoryRepository;
     private final PromoCodeService promoCodeService;
 
-    @Value("${booking.pending-timeout-minutes:2}")
+    @Value("${booking.pending-timeout-minutes:10}")
     private int pendingTimeoutMinutes;
 
     private static final AtomicBoolean pendingCleanupRunning = new AtomicBoolean(false);
@@ -90,6 +93,25 @@ public class BookingService {
 
             for (Booking booking : staleBookings) {
                 try {
+                    // A slow mobile checkout (3DS app-switch, card entry) can outlast the
+                    // timeout while the gateway already captured the payment. Ask MPGS
+                    // before releasing seats: paid -> confirm, unknown -> leave for the
+                    // next cycle, unpaid -> release.
+                    Boolean gatewayPaid = isGatewayPaymentCaptured(booking.getBookingId());
+                    if (gatewayPaid == null && !isPastExtendedGrace(booking)) {
+                        log.warn("Could not verify gateway status for stale PENDING booking {} - deferring release",
+                                booking.getBookingId());
+                        continue;
+                    }
+                    if (Boolean.TRUE.equals(gatewayPaid)) {
+                        confirmLatePayment(booking);
+                        continue;
+                    }
+                    if (gatewayPaid == null) {
+                        log.warn("Gateway still unreachable for booking {} after extended grace - releasing seats",
+                                booking.getBookingId());
+                    }
+
                     cancelBookingAfterPaymentFailure(booking.getBookingId(),
                             "Payment not completed within " + pendingTimeoutMinutes + " minutes - seat released automatically");
                 } catch (Exception e) {
@@ -102,6 +124,117 @@ public class BookingService {
             log.error("Error during stale pending booking cleanup", e);
         } finally {
             pendingCleanupRunning.set(false);
+        }
+    }
+
+    /**
+     * An unreachable gateway must not keep seats locked forever: after the normal
+     * timeout plus a grace period, release the seats even though payment status is
+     * unknown.
+     */
+    private boolean isPastExtendedGrace(Booking booking) {
+        LocalDateTime bookingTime = booking.getBookingTime();
+        return bookingTime != null
+                && bookingTime.isBefore(LocalDateTime.now().minusMinutes(pendingTimeoutMinutes + 15L));
+    }
+
+    /**
+     * Ask the gateway whether a PENDING booking's payment was actually captured.
+     * TRUE = paid, FALSE = unpaid, null = gateway unreachable (status unknown, the
+     * caller must not cancel on unknown).
+     */
+    private Boolean isGatewayPaymentCaptured(UUID bookingId) {
+        List<Transaction> transactions = transactionRepository.findByBooking_BookingId(bookingId);
+        if (transactions == null || transactions.isEmpty()) {
+            // Nothing ever reached the gateway - safe to release.
+            return false;
+        }
+
+        try {
+            MPGSPaymentResult result = mpgsPaymentService.verifyPaymentByOrder(bookingId.toString());
+            return result != null && result.isSuccess();
+        } catch (Exception e) {
+            log.warn("MPGS order lookup failed for stale booking {}: {}", bookingId, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * The gateway took the money but the browser never completed verification in time.
+     * Confirm the booking instead of releasing it, and settle the pending transaction
+     * so reports and emails stay consistent.
+     */
+    private void confirmLatePayment(Booking booking) {
+        UUID bookingId = booking.getBookingId();
+        log.info("Gateway reports captured payment for stale PENDING booking {} - confirming instead of releasing",
+                bookingId);
+
+        Booking confirmed = confirmBookingAfterPayment(bookingId);
+
+        List<Transaction> pendingTransactions = transactionRepository.findByBooking_BookingIdAndTypeAndStatus(
+                bookingId, Transaction.TransactionType.PAYMENT, Transaction.TransactionStatus.PENDING);
+        for (Transaction tx : pendingTransactions) {
+            // Preserve the stored gateway response (it holds the successIndicator the
+            // verification flow relies on) rather than overwriting it.
+            transactionService.updateTransactionStatus(
+                    tx.getTransactionReference(), Transaction.TransactionStatus.SUCCESS,
+                    tx.getPaymentGatewayResponse());
+        }
+
+        try {
+            String email = confirmed.getCustomerEmail() != null
+                    ? confirmed.getCustomerEmail()
+                    : (confirmed.getUser() != null ? confirmed.getUser().getEmail() : null);
+            if (email != null) {
+                String transactionId = pendingTransactions.isEmpty()
+                        ? null
+                        : pendingTransactions.get(0).getTransactionId().toString();
+                emailService.sendBookingConfirmationEmail(confirmed, email, transactionId, null);
+            }
+        } catch (Exception emailEx) {
+            log.warn("Non-fatal email error confirming late payment for {}: {}", bookingId, emailEx.getMessage());
+        }
+    }
+
+    /**
+     * Put a booking the stale sweep already cancelled back into PENDING after the
+     * gateway confirmed the payment landed late (e.g. long 3DS app-switch). The caller
+     * must follow up with {@link #confirmBookingAfterPayment(UUID)}.
+     */
+    @Transactional
+    public Booking reviveCancelledBookingForPayment(UUID bookingId) {
+        Booking booking = bookingRepository.findById(bookingId)
+                .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
+
+        if (booking.getStatus() != Booking.BookingStatus.CANCELLED) {
+            throw new RuntimeException("Booking is not CANCELLED: " + booking.getStatus());
+        }
+
+        log.warn("Reviving CANCELLED booking {} - gateway confirmed a late payment", bookingId);
+        booking.setStatus(Booking.BookingStatus.PENDING);
+        booking.setCancelledAt(null);
+        booking.setCancellationReason("Revived after late gateway payment confirmation");
+        return bookingRepository.save(booking);
+    }
+
+
+    /**
+     * Cancel PENDING bookings a user left behind for this event (closed gateway,
+     * dismissed lightbox, navigated away) so a fresh checkout doesn't compete with
+     * abandoned attempts for seats.
+     */
+    @Transactional
+    public void cancelSupersededPendingBookings(UUID userId, UUID eventId) {
+        List<Booking> superseded = bookingRepository
+                .findByUser_IdAndEvent_EventIdAndStatus(userId, eventId, Booking.BookingStatus.PENDING);
+        for (Booking booking : superseded) {
+            try {
+                cancelBookingAfterPaymentFailure(booking.getBookingId(),
+                        "Superseded by a new checkout attempt");
+            } catch (Exception e) {
+                log.warn("Failed to cancel superseded PENDING booking {}: {}",
+                        booking.getBookingId(), e.getMessage());
+            }
         }
     }
 

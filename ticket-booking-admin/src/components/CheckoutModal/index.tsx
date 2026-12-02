@@ -39,8 +39,10 @@ import {
   ErrorOutline as ErrorOutlineIcon,
 } from '@mui/icons-material';
 
-export interface CheckoutModalProps {
-  isOpen: boolean;
+const SAVED_NICS_KEY = 'ticketer_saved_nics';
+const SAVED_NICS_LIMIT = 5;
+
+export interface CheckoutModalProps {  isOpen: boolean;
   onClose: () => void;
   loading: boolean;
   onConfirmBooking: (paymentData: {
@@ -118,6 +120,26 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
   });
   const [nicTouched, setNicTouched] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  // Previously used NICs on this device, offered as suggestions in the NIC field
+  const [savedNics, setSavedNics] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SAVED_NICS_KEY) || '[]');
+      return Array.isArray(saved) ? saved.slice(0, SAVED_NICS_LIMIT) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const rememberNic = (nic: string) => {
+    const clean = nic.trim().toUpperCase();
+    if (!clean) return;
+    const updated = [clean, ...savedNics.filter(n => n !== clean)].slice(0, SAVED_NICS_LIMIT);
+    setSavedNics(updated);
+    try {
+      localStorage.setItem(SAVED_NICS_KEY, JSON.stringify(updated));
+    } catch {}
+  };
 
   // Real-time NIC & Passport validation
   const nicValidation = useMemo(() => {
@@ -201,6 +223,14 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
             phone: prev.phone || parsed.phone || '',
             email: prev.email || parsed.email || '',
           }));
+        }
+      } catch {}
+
+      // Fall back to the last NIC used on this device
+      try {
+        const saved = JSON.parse(localStorage.getItem(SAVED_NICS_KEY) || '[]');
+        if (Array.isArray(saved) && saved[0]) {
+          setCustomerInfo(prev => ({ ...prev, nic: prev.nic || saved[0] }));
         }
       } catch {}
     };
@@ -315,6 +345,8 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setLocalError(nicValidation.message || 'Please enter a valid NIC or Passport number');
       return;
     }
+
+    rememberNic(customerInfo.nic);
 
     onConfirmBooking({
       paymentMethod: selectedPaymentMethod,
@@ -441,6 +473,7 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     onBlur={() => setNicTouched(true)}
                     size="small"
                     required
+                    inputProps={{ list: 'ticketer-saved-nics-datalist' }}
                     error={nicTouched && Boolean(customerInfo.nic) && !nicValidation.isValid}
                     helperText={
                       customerInfo.nic ? (
@@ -487,6 +520,11 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       },
                     }}
                   />
+                  <datalist id="ticketer-saved-nics-datalist">
+                    {savedNics.map(nic => (
+                      <option key={nic} value={nic} />
+                    ))}
+                  </datalist>
                 </Grid>
                 <Grid item xs={12}>
                   <TextField fullWidth label="Contact Number" value={customerInfo.phone} onChange={(e) => handleCustomerInfoChange('phone', e.target.value)} size="small" required />
