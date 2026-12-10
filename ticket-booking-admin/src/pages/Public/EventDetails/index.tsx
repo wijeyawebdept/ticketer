@@ -1786,13 +1786,13 @@ const EventDetails: React.FC = () => {
             Please sign in to your account before proceeding to ticket booking and payment.
           </Typography>
         </DialogContent>
-        <DialogActions sx={{ justifyContent: 'center', gap: 1.5, pb: 2, px: 2 }}>
+        <DialogActions sx={{ justifyContent: 'center', flexWrap: 'wrap', gap: 1.5, pb: 2, px: 2 }}>
           <Button
             variant="outlined"
             onClick={() => setLoginModalOpen(false)}
             sx={{
               borderRadius: '25px',
-              px: 3,
+              px: 2.5,
               fontFamily: 'Raleway, sans-serif',
               fontWeight: 600,
               color: '#4a5568',
@@ -1802,6 +1802,27 @@ const EventDetails: React.FC = () => {
             }}
           >
             Cancel
+          </Button>
+          <Button
+            variant="outlined"
+            onClick={() => {
+              const redirectPath = (hasSeatingLayout && selectedShowtime)
+                ? `/seat-selection/${selectedShowtime}`
+                : window.location.pathname;
+              navigate('/register', { state: { from: redirectPath } });
+            }}
+            sx={{
+              borderRadius: '25px',
+              px: 2.5,
+              fontFamily: 'Raleway, sans-serif',
+              fontWeight: 700,
+              color: '#ff1955',
+              borderColor: '#ff1955',
+              textTransform: 'none',
+              '&:hover': { borderColor: '#e01545', backgroundColor: 'rgba(255, 25, 85, 0.06)' },
+            }}
+          >
+            Create Account
           </Button>
           <Button
             variant="contained"

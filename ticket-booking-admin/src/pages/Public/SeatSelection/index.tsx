@@ -49,7 +49,7 @@ const SeatSelectionPage: React.FC = () => {
   const { eventScheduleId } = useParams<{ eventScheduleId: string }>();
   const navigate = useNavigate();
   const location = useLocation();
-  const { isAuthenticated, user } = useAuth();
+  const { isAuthenticated, user, loading: authLoading } = useAuth();
   const { t } = useTranslation();
   const { formatCurrency, currency, convertAmount } = useCurrency();
   const eventDetailsFromState = location.state as { eventTitle?: string; venueName?: string; venueAddress?: string; eventDate?: string; eventTime?: string; eventId?: string; ticketMode?: string } | null;
@@ -477,9 +477,9 @@ const SeatSelectionPage: React.FC = () => {
     }
   }, [eventScheduleId]);
 
-  // Restore seat booking on page refresh or after login redirect
+  // Restore seat booking on page refresh or after login/register redirect
   useEffect(() => {
-    if (!eventScheduleId || isRestoredRef.current) return;
+    if (!eventScheduleId || authLoading || isRestoredRef.current) return;
     isRestoredRef.current = true;
 
     // Seats that were sold (or otherwise became unselectable) must not be restored
@@ -572,7 +572,7 @@ const SeatSelectionPage: React.FC = () => {
     };
 
     restoreSelection();
-  }, [eventScheduleId, isAuthenticated, calculateTotalPrice]);
+  }, [eventScheduleId, authLoading, isAuthenticated, calculateTotalPrice]);
 
   // Persist seat selection and checkout modal state to sessionStorage
   useEffect(() => {
@@ -1315,13 +1315,13 @@ const SeatSelectionPage: React.FC = () => {
             Please sign in to your account before proceeding to ticket booking and payment.
           </Typography>
         </DialogContent>
-        <DialogActions sx={{ justifyContent: 'center', gap: 1.5, pb: 2, px: 2 }}>
+        <DialogActions sx={{ justifyContent: 'center', flexWrap: 'wrap', gap: 1.5, pb: 2, px: 2 }}>
           <Button
             variant="outlined"
             onClick={() => setLoginModalOpen(false)}
             sx={{
               borderRadius: '25px',
-              px: 3,
+              px: 2.5,
               fontFamily: 'Raleway, sans-serif',
               fontWeight: 600,
               color: '#4a5568',
@@ -1331,6 +1331,36 @@ const SeatSelectionPage: React.FC = () => {
             }}
           >
             Cancel
+          </Button>
+          <Button
+            variant="outlined"
+            onClick={() => {
+              const pendingData = {
+                eventScheduleId,
+                selectedSeats,
+                sharedAreaSelections,
+                autoOpenPaymentModal: true,
+              };
+              sessionStorage.setItem('pendingSeatBooking', JSON.stringify(pendingData));
+              navigate('/register', {
+                state: {
+                  from: `/seat-selection/${eventScheduleId}`,
+                  returnMessage: 'Create an account to continue with your booking',
+                },
+              });
+            }}
+            sx={{
+              borderRadius: '25px',
+              px: 2.5,
+              fontFamily: 'Raleway, sans-serif',
+              fontWeight: 700,
+              color: '#ff1955',
+              borderColor: '#ff1955',
+              textTransform: 'none',
+              '&:hover': { borderColor: '#e01545', backgroundColor: 'rgba(255, 25, 85, 0.06)' },
+            }}
+          >
+            Create Account
           </Button>
           <Button
             variant="contained"

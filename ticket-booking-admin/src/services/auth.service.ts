@@ -104,6 +104,10 @@ class AuthService {
       storage.setItem('user_data', JSON.stringify({ email: userData.email }));
       storage.setItem('user', JSON.stringify(userData));
     }
+
+    // Notify AuthContext immediately so isAuthenticated() updates across all
+    // flows (login, email verification after register, Google sign-in, etc.).
+    window.dispatchEvent(new Event('authRefresh'));
   }
 
   async register(userData: RegisterRequest): Promise<RegisterResponse> {
@@ -165,6 +169,7 @@ class AuthService {
     storage.removeItem('auth_token');
     storage.removeItem('user_data');
     storage.removeItem('user');
+    window.dispatchEvent(new Event('authRefresh'));
     devLog('User logged out');
   }
 

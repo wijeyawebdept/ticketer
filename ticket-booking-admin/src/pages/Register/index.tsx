@@ -20,7 +20,8 @@ import {
   Cancel as CancelIcon,
   ConfirmationNumber as TicketIcon
 } from '@mui/icons-material';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
 import { Formik, Form, FormikHelpers } from 'formik';
 import * as Yup from 'yup';
 import { AuthService } from '../../services';
@@ -59,6 +60,8 @@ const validationSchema = Yup.object({
 
 const Register: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { refreshUser } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
@@ -71,27 +74,54 @@ const Register: React.FC = () => {
   const [resendLoading, setResendLoading] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
 
+  const navigateAfterCustomerAuth = (navState?: any) => {
+    refreshUser();
+    window.dispatchEvent(new Event('authRefresh'));
+
+    const pendingSeatBookingStr = sessionStorage.getItem('pendingSeatBooking');
+    if (pendingSeatBookingStr) {
+      try {
+        const data = JSON.parse(pendingSeatBookingStr);
+        if (data.eventScheduleId) {
+          navigate(`/seat-selection/${data.eventScheduleId}`, navState ? { state: navState } : undefined);
+          return;
+        }
+      } catch (e) {}
+    }
+
+    const from = (location.state as any)?.from;
+    if (from) {
+      navigate(from, navState ? { state: navState } : undefined);
+      return;
+    }
+
+    const pendingBookingStr = sessionStorage.getItem('pendingBooking');
+    if (pendingBookingStr) {
+      try {
+        const data = JSON.parse(pendingBookingStr);
+        if (data.eventId) {
+          navigate(`/event/${data.eventId}`, navState ? { state: navState } : undefined);
+          return;
+        }
+      } catch (e) {}
+    }
+
+    navigate('/events', navState ? { state: navState } : undefined);
+  };
+
   const handleVerify = async () => {
     setVerifyLoading(true);
     try {
       const response = await AuthService.verifyEmail(registeredEmail, verificationCode.trim());
-      const pendingSeatBookingStr = sessionStorage.getItem('pendingSeatBooking');
-      let seatScheduleId: string | null = null;
-      if (pendingSeatBookingStr) {
-        try {
-          const data = JSON.parse(pendingSeatBookingStr);
-          if (data.eventScheduleId) seatScheduleId = data.eventScheduleId;
-        } catch (e) {}
-      }
-
       if (response.token) {
-        if (seatScheduleId) {
-          navigate(`/seat-selection/${seatScheduleId}`);
-        } else {
-          navigate('/events');
-        }
+        navigateAfterCustomerAuth();
       } else {
-        navigate('/login', { state: { message: 'Email verified! You can now sign in.' } });
+        navigate('/login', {
+          state: {
+            ...(location.state as any),
+            message: 'Email verified! You can now sign in.',
+          },
+        });
       }
     } catch (err: any) {
       setVerifyError(err.response?.data?.message || 'Invalid or expired code. Please try again.');
@@ -123,11 +153,15 @@ const Register: React.FC = () => {
       if (response.user) {
         const normalizedRole = response.user.role.replace('ROLE_', '');
         if (normalizedRole === 'USER' || response.user.role === 'ROLE_USER') {
-          navigate('/events');
+          navigateAfterCustomerAuth({ googleWelcome: true, firstName: response.user.firstName });
         } else {
+          sessionStorage.removeItem('auth_token');
+          sessionStorage.removeItem('user');
+          sessionStorage.removeItem('user_data');
           localStorage.removeItem('auth_token');
           localStorage.removeItem('user');
           localStorage.removeItem('user_data');
+          window.dispatchEvent(new Event('authRefresh'));
           setError('Access denied. This login is for customers only.');
         }
       } else {
@@ -622,7 +656,7 @@ const Register: React.FC = () => {
                         <Box sx={{ textAlign: 'center', mt: 1.5 }}>
                           <Typography variant="body2" sx={{ color: '#2c3e50', fontFamily: 'Raleway, sans-serif', fontSize: { xs: '0.82rem', md: '0.9rem' } }}>
                             Already have an account?{' '}
-                            <Link to="/login" style={{ color: '#ff1955', fontWeight: 600, textDecoration: 'none' }}>
+                            <Link to="/login" state={location.state} style={{ color: '#ff1955', fontWeight: 600, textDecoration: 'none' }}>
                               Sign in
                             </Link>
                           </Typography>

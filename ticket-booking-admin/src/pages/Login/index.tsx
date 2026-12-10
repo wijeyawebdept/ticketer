@@ -62,7 +62,7 @@ const Login: React.FC = () => {
   const [forgotSent, setForgotSent] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const { login } = useAuth();
+  const { login, refreshUser } = useAuth();
 
   const [showVerifyStep, setShowVerifyStep] = useState(false);
   const [pendingEmail, setPendingEmail] = useState('');
@@ -76,7 +76,29 @@ const Login: React.FC = () => {
     setVerifyLoading(true);
     setVerifyError(null);
     try {
-      await AuthService.verifyEmail(pendingEmail, verifyCode.trim());
+      const response = await AuthService.verifyEmail(pendingEmail, verifyCode.trim());
+      if (response?.token) {
+        refreshUser();
+        window.dispatchEvent(new Event('authRefresh'));
+
+        const pendingSeatBookingStr = sessionStorage.getItem('pendingSeatBooking');
+        let seatScheduleId: string | null = null;
+        if (pendingSeatBookingStr) {
+          try {
+            const data = JSON.parse(pendingSeatBookingStr);
+            if (data.eventScheduleId) seatScheduleId = data.eventScheduleId;
+          } catch (e) {}
+        }
+        const from = (location.state as any)?.from;
+        if (seatScheduleId) {
+          navigate(`/seat-selection/${seatScheduleId}`);
+        } else if (from) {
+          navigate(from);
+        } else {
+          navigate('/events');
+        }
+        return;
+      }
       setShowVerifyStep(false);
       setVerifyCode('');
       setSuccessMessage('Email verified successfully! You can now sign in.');
@@ -707,7 +729,7 @@ const Login: React.FC = () => {
                             <Box sx={{ textAlign: 'center', mt: 2.5 }}>
                               <Typography variant="body2" sx={{ fontFamily: 'Raleway, sans-serif', color: '#2c3e50', fontSize: { xs: '0.82rem', md: '0.9rem' } }}>
                                 Don't have an account?{' '}
-                                <Link to="/register" style={{ textDecoration: 'none', color: '#ff1955', fontWeight: 600 }}>
+                                <Link to="/register" state={location.state} style={{ textDecoration: 'none', color: '#ff1955', fontWeight: 600 }}>
                                   Register here
                                 </Link>
                               </Typography>
