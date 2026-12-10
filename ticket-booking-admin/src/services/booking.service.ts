@@ -72,6 +72,12 @@ class BookingService {
     return response.data;
   }
 
+  async getBookingTicketsWithQr(id: string): Promise<Booking> {
+    const basePath = this.getBasePath();
+    const response = await api.get<Booking>(`${basePath}/bookings/${id}/tickets`);
+    return response.data;
+  }
+
   async changeBookingStatus(id: string, status: BookingStatus): Promise<Booking> {
     const basePath = this.getBasePath();
     const response = await api.patch<Booking>(`${basePath}/bookings/${id}/status`, { status });

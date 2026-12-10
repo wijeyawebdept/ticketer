@@ -24,7 +24,8 @@ import {
   Dialog,
   DialogTitle,
   DialogContent,
-  MenuItem
+  MenuItem,
+  Tooltip
 } from '@mui/material';
 import { 
   PhotoCamera, 
@@ -56,13 +57,23 @@ import {
   LocationOn as LocationIcon,
   AccessTime as TimeIcon,
   CheckCircleOutline as CheckedInIcon,
-  HourglassEmpty as PendingIcon
+  HourglassEmpty as PendingIcon,
+  FileDownload as DownloadIcon,
+  Image as ImageIcon,
+  Collections as CollectionsIcon
 } from '@mui/icons-material';
 import PublicNavbar from '../../../components/public/PublicNavbar';
 import { ProfileDTO, ProfileUpdateDTO, Booking, BookingStatus } from '../../../types';
 import { profileService } from '../../../services/profile.service';
 import { BookingService } from '../../../services';
 import { useAuth } from '../../../context/AuthContext';
+import {
+  downloadReceiptAsImage,
+  downloadIndividualPassImages,
+  downloadLabeledTicketQrImage,
+  printFormattedReceipt,
+  ReceiptImageData,
+} from '../../../utils/receiptImageGenerator';
 import { getProfilePictureUrl } from '../../../utils/formatters';
 
 interface ProfileFormValues {
@@ -232,24 +243,120 @@ const UserProfile: React.FC = () => {
     }
   };
 
+  const formatIssuedDateTime = (dateValue?: string) => {
+    if (!dateValue) return undefined;
+    const d = new Date(dateValue);
+    if (isNaN(d.getTime())) return undefined;
+    return d.toLocaleString('en-GB', {
+      timeZone: 'Asia/Colombo',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  };
+
+  const formatCustomerSeatLabel = (seat: any) =>
+    seat.isSharedAreaTicket
+      ? `Shared Area #${seat.sharedAreaNumber || 1}`
+      : seat.seatRow && seat.seatNumber
+        ? `Row ${seat.seatRow}, Seat ${seat.seatNumber}`
+        : seat.seatNumber
+          ? `Seat ${seat.seatNumber}`
+          : seat.venueSeatId || 'Seat';
+
+  const handleDownloadLabeledSeatQr = async (
+    booking: Booking,
+    qrBase64: string,
+    seatLabel: string,
+    section?: string,
+    ticketCode?: string,
+    passIndex?: number,
+    totalPasses?: number
+  ) => {
+    const eventDate = booking.scheduleDate
+      ? new Date(booking.scheduleDate).toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })
+      : (booking.bookingTime ? new Date(booking.bookingTime).toLocaleDateString() : undefined);
+    const eventTime = booking.scheduleStartTime
+      ? `${booking.scheduleStartTime.substring(0, 5)}${booking.scheduleEndTime ? ` - ${booking.scheduleEndTime.substring(0, 5)}` : ''}`
+      : undefined;
+    const venueName = booking.venueName
+      ? `${booking.venueName}${booking.venueAddress ? `, ${booking.venueAddress}` : ''}`
+      : undefined;
+
+    await downloadLabeledTicketQrImage({
+      qrBase64,
+      bookingReference: booking.bookingReference || booking.bookingId?.slice(0, 8).toUpperCase(),
+      eventName: booking.eventName || 'Event Ticket',
+      eventDate,
+      eventTime,
+      venueName,
+      seatLabel,
+      section,
+      ticketCode,
+      issuedAt: formatIssuedDateTime(booking.bookingTime || booking.bookingDate),
+      passIndex,
+      totalPasses,
+    });
+  };
+
+  const buildCustomerReceiptImageData = (booking: Booking): ReceiptImageData => {
+    const seats = booking.seats || [];
+    const issuedAt = formatIssuedDateTime(booking.bookingTime || booking.bookingDate);
+
+    return {
+      bookingReference: booking.bookingReference || booking.bookingId?.slice(0, 8).toUpperCase(),
+      statusLabel: booking.status === BookingStatus.CONFIRMED ? 'PAYMENT CONFIRMED' : booking.status,
+      eventName: booking.eventName || 'Event Details',
+      eventDate: booking.scheduleDate
+        ? new Date(booking.scheduleDate).toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })
+        : (booking.bookingTime ? new Date(booking.bookingTime).toLocaleDateString() : undefined),
+      eventTime: booking.scheduleStartTime
+        ? `${booking.scheduleStartTime.substring(0, 5)}${booking.scheduleEndTime ? ` - ${booking.scheduleEndTime.substring(0, 5)}` : ''}`
+        : undefined,
+      venueName: booking.venueName
+        ? `${booking.venueName}${booking.venueAddress ? `, ${booking.venueAddress}` : ''}`
+        : undefined,
+      ticketCount: booking.ticketCount || seats.length || 1,
+      passes: booking.requestSeparateTickets && seats.length > 0
+        ? seats.map((s) => ({
+            seatLabel: formatCustomerSeatLabel(s),
+            section: s.section,
+            ticketCode: s.ticketCode,
+            qrBase64: s.ticketQrCodeBase64 || booking.qrCodeBase64,
+          }))
+        : [],
+      fallbackLines: !booking.requestSeparateTickets && seats.length > 0
+        ? seats.map((s) => `${formatCustomerSeatLabel(s)}${s.ticketCode ? ` (${s.ticketCode})` : ''}`)
+        : undefined,
+      fallbackQrBase64: booking.qrCodeBase64,
+      amountFormatted: formatReceiptPrice(booking.totalAmount ?? 0, booking.currency),
+      discountLabel: Number(booking.discountAmount || 0) > 0 ? 'Discount Applied' : undefined,
+      discountFormatted:
+        Number(booking.discountAmount || 0) > 0
+          ? `- ${formatReceiptPrice(booking.discountAmount!, booking.currency)}`
+          : undefined,
+      paymentStatus: booking.status === BookingStatus.CONFIRMED ? 'PAID' : booking.status,
+      paymentDate: issuedAt,
+      issuedAt,
+    };
+  };
+
+  const handleDownloadFullReceiptImage = async () => {
+    if (!receiptBooking) return;
+    await downloadReceiptAsImage(buildCustomerReceiptImageData(receiptBooking));
+  };
+
+  const handleDownloadAllPassImages = async () => {
+    if (!receiptBooking) return;
+    await downloadIndividualPassImages(buildCustomerReceiptImageData(receiptBooking));
+  };
+
   const handlePrintReceipt = () => {
-    if (!receiptRef.current) return;
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    printWindow.document.write(`
-      <html><head><title>Booking Receipt</title>
-      <style>
-        body { font-family: Arial, sans-serif; color: #111; padding: 24px; }
-        h2 { color: #cc0033; } table { width: 100%; border-collapse: collapse; margin-top: 16px; }
-        th, td { border: 1px solid #ddd; padding: 8px 12px; text-align: left; font-size: 13px; }
-        th { background: #f5f5f5; font-weight: 600; }
-        .label { color: #555; font-size: 12px; } .value { font-weight: 600; }
-        .total { font-size: 16px; font-weight: 700; color: #cc0033; }
-      </style></head><body>
-      ${receiptRef.current.innerHTML}
-      </body></html>`);
-    printWindow.document.close();
-    printWindow.print();
+    if (!receiptBooking) return;
+    printFormattedReceipt(buildCustomerReceiptImageData(receiptBooking));
   };
 
   const formatReceiptPrice = (amount: number, currencyCode?: string) => {
@@ -1939,10 +2046,24 @@ const UserProfile: React.FC = () => {
               Official Digital E-Ticket & Pass
             </Typography>
           </Box>
-          <Box sx={{ display: 'flex', gap: 1 }}>
-            <IconButton onClick={handlePrintReceipt} size="small" sx={{ color: 'rgba(255,255,255,0.7)', '&:hover': { color: '#fff', bgcolor: 'rgba(255,255,255,0.08)' } }}>
-              <PrintIcon fontSize="small" />
-            </IconButton>
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            <Tooltip title="Save Receipt as Image (PNG)">
+              <IconButton onClick={handleDownloadFullReceiptImage} size="small" sx={{ color: 'rgba(255,255,255,0.7)', '&:hover': { color: '#ff1955', bgcolor: 'rgba(255,255,255,0.08)' } }}>
+                <ImageIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            {receiptBooking?.requestSeparateTickets && (receiptBooking?.seats?.length ?? 0) > 1 && (
+              <Tooltip title={`Download All ${receiptBooking.seats!.length} Passes as Images (PNG)`}>
+                <IconButton onClick={handleDownloadAllPassImages} size="small" sx={{ color: 'rgba(255,255,255,0.7)', '&:hover': { color: '#fcd0a5', bgcolor: 'rgba(255,255,255,0.08)' } }}>
+                  <CollectionsIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            )}
+            <Tooltip title="Save as PDF / Print">
+              <IconButton onClick={handlePrintReceipt} size="small" sx={{ color: 'rgba(255,255,255,0.7)', '&:hover': { color: '#fff', bgcolor: 'rgba(255,255,255,0.08)' } }}>
+                <PrintIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
             <IconButton onClick={() => setReceiptBooking(null)} size="small" sx={{ color: 'rgba(255,255,255,0.7)', '&:hover': { color: '#fff', bgcolor: 'rgba(255,255,255,0.08)' } }}>
               <CloseIcon fontSize="small" />
             </IconButton>
@@ -2089,6 +2210,40 @@ const UserProfile: React.FC = () => {
                         <Typography sx={{ color: 'rgba(255,255,255,0.4)', fontSize: '0.7rem', mt: 0.3 }}>
                           Scan this QR at gate entrance
                         </Typography>
+
+                        {(seat.ticketQrCodeBase64 || receiptBooking.qrCodeBase64) && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<DownloadIcon sx={{ fontSize: 16 }} />}
+                            onClick={() =>
+                              handleDownloadLabeledSeatQr(
+                                receiptBooking,
+                                (seat.ticketQrCodeBase64 || receiptBooking.qrCodeBase64)!,
+                                formatCustomerSeatLabel(seat),
+                                seat.section,
+                                seat.ticketCode,
+                                idx + 1,
+                                receiptBooking.seats!.length
+                              )
+                            }
+                            sx={{
+                              mt: 1.5,
+                              color: '#ffffff',
+                              borderColor: 'rgba(255, 25, 85, 0.5)',
+                              fontSize: '0.75rem',
+                              textTransform: 'none',
+                              px: 1.5,
+                              py: 0.4,
+                              '&:hover': {
+                                borderColor: '#ff1955',
+                                bgcolor: 'rgba(255, 25, 85, 0.15)',
+                              },
+                            }}
+                          >
+                            Download QR
+                          </Button>
+                        )}
                       </Box>
                     </Grid>
                   ))}
@@ -2120,6 +2275,41 @@ const UserProfile: React.FC = () => {
                   <Typography sx={{ fontFamily: 'monospace', color: '#fcd0a5', fontWeight: 800, fontSize: '1.1rem' }}>
                     {receiptBooking.bookingReference}
                   </Typography>
+
+                  {receiptBooking.qrCodeBase64 && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      startIcon={<DownloadIcon sx={{ fontSize: 16 }} />}
+                      onClick={() => {
+                        const seatSummary = receiptBooking.seats && receiptBooking.seats.length > 0
+                          ? receiptBooking.seats.map((s) => formatCustomerSeatLabel(s)).join(', ')
+                          : `Group Entry (${receiptBooking.ticketCount || 1} Tickets)`;
+                        handleDownloadLabeledSeatQr(
+                          receiptBooking,
+                          receiptBooking.qrCodeBase64!,
+                          seatSummary,
+                          undefined,
+                          receiptBooking.bookingReference
+                        );
+                      }}
+                      sx={{
+                        mt: 1.5,
+                        color: '#ffffff',
+                        borderColor: 'rgba(255, 25, 85, 0.5)',
+                        fontSize: '0.78rem',
+                        textTransform: 'none',
+                        px: 2,
+                        py: 0.5,
+                        '&:hover': {
+                          borderColor: '#ff1955',
+                          bgcolor: 'rgba(255, 25, 85, 0.15)',
+                        },
+                      }}
+                    >
+                      Download QR
+                    </Button>
+                  )}
 
                   {/* Seat Roster list inside group card */}
                   {receiptBooking.seats && receiptBooking.seats.length > 0 && (

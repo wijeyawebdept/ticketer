@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -18,16 +18,60 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TablePagination,
+  Collapse,
+  Checkbox,
+  Tooltip,
+  Alert,
+  Card,
+  CardContent,
+  Divider,
 } from '@mui/material';
-import { Refresh as RefreshIcon, Search as SearchIcon, FilterAlt as FilterIcon, Undo as RefundIcon } from '@mui/icons-material';
-import { DataGrid, GridColDef, GridRenderCellParams, GridPaginationModel } from '@mui/x-data-grid';
+import {
+  Refresh as RefreshIcon,
+  Search as SearchIcon,
+  FilterAlt as FilterIcon,
+  Undo as RefundIcon,
+  FileDownload as DownloadIcon,
+  KeyboardArrowDown as KeyboardArrowDownIcon,
+  KeyboardArrowUp as KeyboardArrowUpIcon,
+  QrCode2 as QrCodeIcon,
+  CheckCircle as CheckCircleIcon,
+  RadioButtonUnchecked as PendingCheckInIcon,
+  Close as CloseIcon,
+  ChevronLeft as ChevronLeftIcon,
+  ChevronRight as ChevronRightIcon,
+  PanToolAlt as DragIcon,
+} from '@mui/icons-material';
 import { BookingService, paymentService } from '../../services';
-import { Booking, BookingStatus } from '../../types';
+import { Booking, BookingSeatInfo, BookingStatus } from '../../types';
 import { toast } from 'react-toastify';
 import { exportToExcel, exportToCSV } from '../../utils/exportUtils';
-import { FileDownload as DownloadIcon } from '@mui/icons-material';
+import { downloadLabeledTicketQrImage } from '../../utils/receiptImageGenerator';
 
 const SRI_LANKA_TIME_ZONE = 'Asia/Colombo';
+
+interface QrPreviewState {
+  qrBase64: string;
+  ticketCode: string;
+  seatLabel: string;
+  section?: string;
+  bookingReference: string;
+  eventName: string;
+  eventDate?: string;
+  eventTime?: string;
+  venueName?: string;
+  issuedAt?: string;
+  customerName: string;
+  passIndex?: number;
+  totalPasses?: number;
+}
 
 const Bookings: React.FC = () => {
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -35,39 +79,134 @@ const Bookings: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
-  const [paginationModel, setPaginationModel] = useState<GridPaginationModel>({
-    pageSize: 25,
-    page: 0,
-  });
+  const [page, setPage] = useState<number>(0);
+  const [rowsPerPage, setRowsPerPage] = useState<number>(25);
   const [selectedBookingIds, setSelectedBookingIds] = useState<string[]>([]);
   const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState<boolean>(false);
-  
+
+  // Collapsible QR ticket rows state
+  const [expandedBookingIds, setExpandedBookingIds] = useState<Record<string, boolean>>({});
+  const [ticketDetailsCache, setTicketDetailsCache] = useState<Record<string, Booking>>({});
+  const [loadingTicketsMap, setLoadingTicketsMap] = useState<Record<string, boolean>>({});
+  const [ticketErrorsMap, setTicketErrorsMap] = useState<Record<string, string>>({});
+  const [qrPreview, setQrPreview] = useState<QrPreviewState | null>(null);
+
+  // Measure visible TableContainer width so expanded QR panels fit the viewport
+  // without forcing the user to scroll to the bottom scrollbar of the wide table.
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const [tableContainerWidth, setTableContainerWidth] = useState<number>(0);
+
+  // Per-booking mouse-drag horizontal scrolling refs for the QR strip
+  const qrStripRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [draggingBookingId, setDraggingBookingId] = useState<string | null>(null);
+  const dragStateRef = useRef<{
+    bookingId: string | null;
+    startX: number;
+    scrollLeft: number;
+    didDrag: boolean;
+  }>({ bookingId: null, startX: 0, scrollLeft: 0, didDrag: false });
+
+  useEffect(() => {
+    const el = tableContainerRef.current;
+    if (!el) return;
+
+    const updateWidth = () => setTableContainerWidth(el.clientWidth);
+    updateWidth();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateWidth);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, [loading]);
+
+  useEffect(() => {
+    if (!draggingBookingId) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const state = dragStateRef.current;
+      if (!state.bookingId) return;
+      const stripEl = qrStripRefs.current[state.bookingId];
+      if (!stripEl) return;
+      const deltaX = e.pageX - state.startX;
+      if (Math.abs(deltaX) > 5) {
+        state.didDrag = true;
+      }
+      stripEl.scrollLeft = state.scrollLeft - deltaX;
+    };
+
+    const handleMouseUp = () => {
+      setDraggingBookingId(null);
+      // Reset didDrag on next tick so onClick fired right after mouseup can check it
+      setTimeout(() => {
+        dragStateRef.current.bookingId = null;
+        dragStateRef.current.didDrag = false;
+      }, 0);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [draggingBookingId]);
+
+  const handleQrStripMouseDown = (bookingId: string, e: React.MouseEvent<HTMLDivElement>) => {
+    // Only drag on primary mouse button, and ignore clicks directly on buttons
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    const stripEl = qrStripRefs.current[bookingId];
+    if (!stripEl) return;
+
+    dragStateRef.current = {
+      bookingId,
+      startX: e.pageX,
+      scrollLeft: stripEl.scrollLeft,
+      didDrag: false,
+    };
+    setDraggingBookingId(bookingId);
+  };
+
+  const handleScrollQrStrip = (bookingId: string, direction: 'left' | 'right') => {
+    const stripEl = qrStripRefs.current[bookingId];
+    if (!stripEl) return;
+    stripEl.scrollBy({
+      left: direction === 'left' ? -300 : 300,
+      behavior: 'smooth',
+    });
+  };
+
   // Refund states
   const [isRefundDialogOpen, setIsRefundDialogOpen] = useState<boolean>(false);
   const [selectedBookingForRefund, setSelectedBookingForRefund] = useState<Booking | null>(null);
   const [refundReason, setRefundReason] = useState<string>('');
   const [isRefundProcessing, setIsRefundProcessing] = useState<boolean>(false);
 
-  const fetchBookings = useCallback(async (page: number, pageSize: number) => {
+  const fetchBookings = useCallback(async (pageIndex: number, pageSize: number) => {
     setLoading(true);
     try {
       const params: any = {
-        page,
+        page: pageIndex,
         size: pageSize,
       };
       if (searchTerm) params.search = searchTerm;
       if (statusFilter) params.status = statusFilter;
 
       const response = await BookingService.getAllBookings(params);
-      
+
       // Handle both array (legacy) and Page object responses
       if (Array.isArray(response)) {
         setBookings(response);
         setTotalBookings(response.length);
       } else if (response && response.content && Array.isArray(response.content)) {
-        // This is a Page object from the admin endpoint
         setBookings(response.content);
-        setTotalBookings(response.totalElements || 0);
+        setTotalBookings(response.totalElements ?? response.content.length);
+      } else {
+        setBookings([]);
+        setTotalBookings(0);
       }
     } catch (error) {
       console.error('Failed to fetch bookings:', error);
@@ -78,26 +217,78 @@ const Bookings: React.FC = () => {
 
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
-      // Reset to page 0 when search/filter changes
-      fetchBookings(0, paginationModel.pageSize);
-    }, 300); // Debounce search
+      setPage(0);
+      fetchBookings(0, rowsPerPage);
+    }, 300);
 
     return () => clearTimeout(delayDebounceFn);
-  }, [searchTerm, statusFilter, paginationModel.pageSize, fetchBookings]);
+  }, [searchTerm, statusFilter, rowsPerPage, fetchBookings]);
 
-  const handlePaginationChange = (newModel: GridPaginationModel) => {
-    setPaginationModel(newModel);
-    fetchBookings(newModel.page, newModel.pageSize);
+  const handleChangePage = (_event: unknown, newPage: number) => {
+    setPage(newPage);
+    fetchBookings(newPage, rowsPerPage);
+  };
+
+  const handleChangeRowsPerPage = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const newSize = parseInt(event.target.value, 10);
+    setRowsPerPage(newSize);
+    setPage(0);
+    fetchBookings(0, newSize);
   };
 
   const handleClearFilters = () => {
     setSearchTerm('');
     setStatusFilter('');
-    setPaginationModel({ pageSize: 25, page: 0 });
+    setPage(0);
+    setRowsPerPage(25);
   };
 
   const handleRefresh = () => {
-    fetchBookings(paginationModel.page, paginationModel.pageSize);
+    // Clear cached ticket QRs so refreshed rows reflect latest check-in status
+    setTicketDetailsCache({});
+    setTicketErrorsMap({});
+    setExpandedBookingIds({});
+    fetchBookings(page, rowsPerPage);
+  };
+
+  const handleToggleExpand = async (bookingId: string) => {
+    const isCurrentlyExpanded = Boolean(expandedBookingIds[bookingId]);
+    setExpandedBookingIds(prev => ({ ...prev, [bookingId]: !isCurrentlyExpanded }));
+
+    if (!isCurrentlyExpanded && !ticketDetailsCache[bookingId] && !loadingTicketsMap[bookingId]) {
+      setLoadingTicketsMap(prev => ({ ...prev, [bookingId]: true }));
+      setTicketErrorsMap(prev => {
+        const next = { ...prev };
+        delete next[bookingId];
+        return next;
+      });
+      try {
+        const detailed = await BookingService.getBookingTicketsWithQr(bookingId);
+        setTicketDetailsCache(prev => ({ ...prev, [bookingId]: detailed }));
+      } catch (err: any) {
+        console.error('Failed to load ticket QRs for booking:', bookingId, err);
+        setTicketErrorsMap(prev => ({
+          ...prev,
+          [bookingId]: err?.response?.data?.message || 'Failed to load ticket QR codes.',
+        }));
+      } finally {
+        setLoadingTicketsMap(prev => ({ ...prev, [bookingId]: false }));
+      }
+    }
+  };
+
+  const handleSelectAllClick = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (event.target.checked) {
+      setSelectedBookingIds(bookings.map(b => b.bookingId));
+    } else {
+      setSelectedBookingIds([]);
+    }
+  };
+
+  const handleRowSelectClick = (bookingId: string) => {
+    setSelectedBookingIds(prev =>
+      prev.includes(bookingId) ? prev.filter(id => id !== bookingId) : [...prev, bookingId]
+    );
   };
 
   const handleBulkDelete = () => {
@@ -108,12 +299,10 @@ const Bookings: React.FC = () => {
   const confirmBulkDelete = async () => {
     setIsBulkDeleteDialogOpen(false);
     try {
-      await Promise.all(
-        selectedBookingIds.map(id => BookingService.deleteBooking(id))
-      );
+      await Promise.all(selectedBookingIds.map(id => BookingService.deleteBooking(id)));
       setSelectedBookingIds([]);
       toast.success('Bookings deleted successfully');
-      fetchBookings(paginationModel.page, paginationModel.pageSize);
+      fetchBookings(page, rowsPerPage);
     } catch (error) {
       console.error('Failed to delete bookings:', error);
       toast.error('Failed to delete bookings');
@@ -143,13 +332,14 @@ const Bookings: React.FC = () => {
       const response = await paymentService.initiateRefund({
         bookingId: selectedBookingForRefund.bookingId,
         reason: refundReason,
-        amount: selectedBookingForRefund.totalAmount // Full refund by default
+        amount: selectedBookingForRefund.totalAmount,
       });
 
       if (response.success) {
         toast.success(`Refund processed successfully for booking ${selectedBookingForRefund.bookingReference}`);
         handleCloseRefundDialog();
-        fetchBookings(paginationModel.page, paginationModel.pageSize);
+        setTicketDetailsCache({});
+        fetchBookings(page, rowsPerPage);
       } else {
         toast.error(response.message || 'Refund failed');
       }
@@ -167,7 +357,7 @@ const Bookings: React.FC = () => {
       timeZone: SRI_LANKA_TIME_ZONE,
       day: '2-digit',
       month: '2-digit',
-      year: 'numeric'
+      year: 'numeric',
     });
   };
 
@@ -176,28 +366,110 @@ const Bookings: React.FC = () => {
     return new Date(dateValue).toLocaleTimeString('en-US', {
       timeZone: SRI_LANKA_TIME_ZONE,
       hour: '2-digit',
-      minute: '2-digit'
+      minute: '2-digit',
+    });
+  };
+
+  const getEventName = (b: Booking) => b.eventName || b.event?.name || 'N/A';
+
+  const getCustomerName = (b: Booking) => {
+    if (b.userFirstName && b.userLastName) {
+      return `${b.userFirstName} ${b.userLastName}`;
+    }
+    return b.user ? `${b.user.firstName} ${b.user.lastName}` : 'N/A';
+  };
+
+  const getShowtimeDisplay = (b: Booking) => {
+    const sched = b.eventSchedule || b.event?.eventSchedules?.find((s: any) => s.scheduleId === b.scheduleId);
+    if (sched && sched.scheduleDate) {
+      const dateStr = new Date(sched.scheduleDate).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      const timeStr = sched.startTime
+        ? `${sched.startTime.substring(0, 5)} - ${sched.endTime?.substring(0, 5) || ''}`
+        : '';
+      return `${dateStr} (${timeStr})`;
+    }
+    if (b.scheduleDate) {
+      return `${b.scheduleDate} (${b.scheduleStartTime || ''})`;
+    }
+    return 'Default Showtime';
+  };
+
+  const getSeatLabel = (seat: BookingSeatInfo) => {
+    if (seat.isSharedAreaTicket) {
+      return `Shared Area #${seat.sharedAreaNumber || 1}`;
+    }
+    if (seat.seatRow && seat.seatNumber) {
+      return `Row ${seat.seatRow}, Seat ${seat.seatNumber}${seat.section ? ` (${seat.section})` : ''}`;
+    }
+    if (seat.venueSeatId) {
+      return `Seat ${seat.venueSeatId}`;
+    }
+    return seat.seatNumber ? `Seat ${seat.seatNumber}` : 'Ticket';
+  };
+
+  const handleDownloadQr = async (
+    qrBase64: string,
+    booking: Booking,
+    detailedBooking: Booking | undefined,
+    seatLabel: string,
+    section?: string,
+    ticketCode?: string,
+    passIndex?: number,
+    totalPasses?: number
+  ) => {
+    const sched = booking.eventSchedule || booking.event?.eventSchedules?.find((s: any) => s.scheduleId === booking.scheduleId);
+    const eventDate = sched?.scheduleDate
+      ? new Date(sched.scheduleDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+      : detailedBooking?.scheduleDate || booking.scheduleDate;
+    const eventTime = sched?.startTime
+      ? `${sched.startTime.substring(0, 5)}${sched.endTime ? ` - ${sched.endTime.substring(0, 5)}` : ''}`
+      : detailedBooking?.scheduleStartTime || booking.scheduleStartTime;
+    const venueName = detailedBooking?.venueName
+      ? `${detailedBooking.venueName}${detailedBooking.venueAddress ? `, ${detailedBooking.venueAddress}` : ''}`
+      : booking.venueName || booking.event?.venue?.name;
+    const issuedAt = booking.bookingTime
+      ? `${formatBookingDate(booking.bookingTime)}, ${formatBookingTime(booking.bookingTime)}`
+      : undefined;
+
+    await downloadLabeledTicketQrImage({
+      qrBase64,
+      bookingReference: booking.bookingReference,
+      eventName: getEventName(booking),
+      eventDate,
+      eventTime,
+      venueName,
+      seatLabel,
+      section,
+      ticketCode,
+      issuedAt,
+      customerName: getCustomerName(booking),
+      passIndex,
+      totalPasses,
     });
   };
 
   const prepareExportData = () => {
     return bookings.map(b => {
       const sched = b.eventSchedule || b.event?.eventSchedules?.find((s: any) => s.scheduleId === b.scheduleId);
-      const showtimeStr = sched && sched.scheduleDate 
+      const showtimeStr = sched && sched.scheduleDate
         ? `${sched.scheduleDate} (${sched.startTime?.substring(0, 5) || ''} - ${sched.endTime?.substring(0, 5) || ''})`
         : (b.scheduleDate ? `${b.scheduleDate} (${b.scheduleStartTime || ''})` : 'N/A');
 
       return {
         'Booking Reference': b.bookingReference,
-        'Event Name': b.eventName || b.event?.name || 'N/A',
+        'Event Name': getEventName(b),
         'Showtime Slot': showtimeStr,
-        'Customer Name': b.userFirstName && b.userLastName ? `${b.userFirstName} ${b.userLastName}` : (b.user ? `${b.user.firstName} ${b.user.lastName}` : 'N/A'),
+        'Customer Name': getCustomerName(b),
         'NIC / ID': b.customerNic || b.user?.nic || 'N/A',
-        'Tickets': b.ticketCount || b.numberOfTickets || 0,
+        'Tickets': b.numberOfTickets || b.ticketCount || 0,
         'Total Amount (Rs.)': b.totalAmount || 0,
         'Booking Date': formatBookingDate(b.bookingTime),
         'Booking Time': formatBookingTime(b.bookingTime),
-        'Status': b.status
+        'Status': b.status,
       };
     });
   };
@@ -231,128 +503,8 @@ const Bookings: React.FC = () => {
     }
   };
 
-  const columns: GridColDef[] = [
-    { field: 'bookingReference', headerName: 'Booking Ref', width: 130 },
-    { 
-      field: 'eventName', 
-      headerName: 'Event', 
-      flex: 1, minWidth: 150, 
-      valueGetter: (params) => params.row.eventName || params.row.event?.name || 'N/A' 
-    },
-    {
-      field: 'showtimeSlot',
-      headerName: 'Showtime Slot',
-      flex: 1.2, minWidth: 150,
-      valueGetter: (params) => {
-        const b = params.row;
-        const sched = b.eventSchedule || b.event?.eventSchedules?.find((s: any) => s.scheduleId === b.scheduleId);
-        if (sched && sched.scheduleDate) {
-          const dateStr = new Date(sched.scheduleDate).toLocaleDateString('en-US', {
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric'
-          });
-          const timeStr = sched.startTime ? `${sched.startTime.substring(0, 5)} - ${sched.endTime?.substring(0, 5) || ''}` : '';
-          return `${dateStr} (${timeStr})`;
-        }
-        if (b.scheduleDate) {
-          return `${b.scheduleDate} (${b.scheduleStartTime || ''})`;
-        }
-        return 'Default Showtime';
-      }
-    },
-    { 
-      field: 'userName', 
-      headerName: 'Customer', 
-      flex: 1, minWidth: 150, 
-      valueGetter: (params) => {
-        if (params.row.userFirstName && params.row.userLastName) {
-          return `${params.row.userFirstName} ${params.row.userLastName}`;
-        }
-        const user = params.row.user;
-        return user ? `${user.firstName} ${user.lastName}` : 'N/A';
-      }
-    },
-    {
-      field: 'customerNic',
-      headerName: 'ID / NIC',
-      width: 130,
-      valueGetter: (params) => {
-        return params.row.customerNic || params.row.user?.nic || 'N/A';
-      }
-    },
-    { 
-      field: 'ticketCount', 
-      headerName: 'Tickets', 
-      width: 80,
-      valueGetter: (params) => {
-        return params.row.numberOfTickets || params.row.ticketCount || 0;
-      }
-    },
-    { 
-      field: 'totalAmount', 
-      headerName: 'Amount', 
-      width: 100,
-      valueFormatter: (params) => {
-        return params.value ? `Rs. ${params.value.toLocaleString()}` : 'N/A';
-      }
-    },
-    { 
-      field: 'bookingTime', 
-      headerName: 'Date', 
-      width: 110, 
-      valueFormatter: (params: any) => {
-        return formatBookingDate(params.value);
-      }
-    },
-    { 
-      field: 'bookingTime_time', 
-      headerName: 'Time', 
-      width: 100, 
-      valueGetter: (params) => params.row.bookingTime,
-      valueFormatter: (params: any) => {
-        return formatBookingTime(params.value);
-      }
-    },
-    { 
-      field: 'status', 
-      headerName: 'Status', 
-      width: 110,
-      renderCell: (params: GridRenderCellParams) => (
-        <Chip 
-          label={params.value} 
-          color={getStatusChipColor(params.value as BookingStatus)} 
-          variant="outlined" 
-          size="small" 
-          sx={{ fontWeight: 500 }}
-        />
-      )
-    },
-    {
-      field: 'actions',
-      headerName: 'Actions',
-      width: 100,
-      sortable: false,
-      renderCell: (params: GridRenderCellParams) => {
-        const booking = params.row as Booking;
-        const canRefund = booking.status === BookingStatus.CONFIRMED;
-        
-        return (
-          <Box>
-            <IconButton 
-              size="small" 
-              color="secondary" 
-              onClick={() => handleOpenRefundDialog(booking)}
-              disabled={!canRefund}
-              title={canRefund ? "Process Refund" : "Only confirmed bookings can be refunded"}
-            >
-              <RefundIcon fontSize="small" />
-            </IconButton>
-          </Box>
-        );
-      }
-    }
-  ];
+  const allCurrentSelected = bookings.length > 0 && bookings.every(b => selectedBookingIds.includes(b.bookingId));
+  const someCurrentSelected = bookings.some(b => selectedBookingIds.includes(b.bookingId)) && !allCurrentSelected;
 
   return (
     <Box sx={{ p: 3 }}>
@@ -378,11 +530,12 @@ const Bookings: React.FC = () => {
             >
               CSV
             </Button>
-            <IconButton onClick={handleRefresh}>
+            <IconButton onClick={handleRefresh} title="Refresh">
               <RefreshIcon />
             </IconButton>
           </Box>
         </Grid>
+
         {/* Search and Filter Section */}
         <Grid item xs={12}>
           <Paper sx={{ p: 2, borderRadius: 2 }}>
@@ -457,52 +610,567 @@ const Bookings: React.FC = () => {
           </Grid>
         )}
 
+        {/* Collapsible Bookings Table */}
         <Grid item xs={12}>
-          <Paper 
-            sx={{ 
+          <Paper
+            sx={{
               p: 2,
               borderRadius: 3,
               boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
-              border: '1px solid rgba(0,0,0,0.05)'
+              border: '1px solid rgba(0,0,0,0.05)',
             }}
           >
             {loading ? (
-              <Box display="flex" justifyContent="center" p={3}>
+              <Box display="flex" justifyContent="center" p={4}>
                 <CircularProgress size={40} thickness={4} />
               </Box>
             ) : (
-              <DataGrid
-                rows={bookings}
-                columns={columns}
-                rowCount={totalBookings}
-                paginationModel={paginationModel}
-                onPaginationModelChange={handlePaginationChange}
-                pageSizeOptions={[10, 25, 50, 100]}
-                getRowId={(row) => row.bookingId}
-                checkboxSelection
-                rowSelectionModel={selectedBookingIds}
-                onRowSelectionModelChange={(newSelection) => {
-                  setSelectedBookingIds(newSelection as string[]);
-                }}
-                disableRowSelectionOnClick
-                autoHeight
-                sx={{
-                  '& .MuiDataGrid-columnHeaders': {
-                    backgroundColor: 'rgba(25, 118, 210, 0.1)',
-                    borderRadius: '8px 8px 0 0',
-                  },
-                  '& .MuiDataGrid-cell': {
-                    borderBottom: '1px solid rgba(0,0,0,0.05)',
-                  },
-                  '& .MuiDataGrid-row:hover': {
-                    backgroundColor: 'rgba(25, 118, 210, 0.04)',
-                  },
-                }}
-              />
+              <>
+                <TableContainer ref={tableContainerRef} sx={{ overflowX: 'auto' }}>
+                  <Table size="small" sx={{ minWidth: 1120 }}>
+                    <TableHead>
+                      <TableRow
+                        sx={{
+                          backgroundColor: 'rgba(25, 118, 210, 0.1)',
+                          '& th': {
+                            fontWeight: 600,
+                            whiteSpace: 'nowrap',
+                            py: 1.5,
+                          },
+                        }}
+                      >
+                        <TableCell padding="checkbox" sx={{ width: 42 }} />
+                        <TableCell padding="checkbox" sx={{ width: 42 }}>
+                          <Checkbox
+                            size="small"
+                            indeterminate={someCurrentSelected}
+                            checked={allCurrentSelected}
+                            onChange={handleSelectAllClick}
+                          />
+                        </TableCell>
+                        <TableCell>Booking Ref</TableCell>
+                        <TableCell>Event</TableCell>
+                        <TableCell>Showtime Slot</TableCell>
+                        <TableCell>Customer</TableCell>
+                        <TableCell>ID / NIC</TableCell>
+                        <TableCell align="center">Tickets</TableCell>
+                        <TableCell>Amount</TableCell>
+                        <TableCell>Date</TableCell>
+                        <TableCell>Time</TableCell>
+                        <TableCell>Status</TableCell>
+                        <TableCell align="center">Actions</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {bookings.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={13} align="center" sx={{ py: 5 }}>
+                            <Typography variant="body2" color="text.secondary">
+                              No bookings found
+                            </Typography>
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        bookings.map((booking) => {
+                          const isExpanded = Boolean(expandedBookingIds[booking.bookingId]);
+                          const isSelected = selectedBookingIds.includes(booking.bookingId);
+                          const canRefund = booking.status === BookingStatus.CONFIRMED;
+                          const detailedBooking = ticketDetailsCache[booking.bookingId];
+                          const isLoadingTickets = Boolean(loadingTicketsMap[booking.bookingId]);
+                          const ticketError = ticketErrorsMap[booking.bookingId];
+                          const seats = detailedBooking?.seats || [];
+                          const ticketCount = booking.numberOfTickets || booking.ticketCount || 0;
+                          const isInactiveTicketStatus =
+                            booking.status === BookingStatus.CANCELLED ||
+                            booking.status === BookingStatus.REFUNDED ||
+                            booking.status === BookingStatus.PENDING;
+
+                          return (
+                            <React.Fragment key={booking.bookingId}>
+                              <TableRow
+                                hover
+                                selected={isSelected}
+                                sx={{
+                                  '& > td': {
+                                    borderBottom: isExpanded ? 'none' : '1px solid rgba(0,0,0,0.06)',
+                                    py: 1.1,
+                                  },
+                                }}
+                              >
+                                <TableCell padding="checkbox">
+                                  <Tooltip title={isExpanded ? 'Hide Ticket QRs' : 'Show Purchased Ticket QRs'}>
+                                    <IconButton
+                                      size="small"
+                                      onClick={() => handleToggleExpand(booking.bookingId)}
+                                      aria-label="expand row"
+                                      color={isExpanded ? 'primary' : 'default'}
+                                    >
+                                      {isExpanded ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
+                                    </IconButton>
+                                  </Tooltip>
+                                </TableCell>
+                                <TableCell padding="checkbox">
+                                  <Checkbox
+                                    size="small"
+                                    checked={isSelected}
+                                    onChange={() => handleRowSelectClick(booking.bookingId)}
+                                  />
+                                </TableCell>
+                                <TableCell sx={{ fontFamily: 'monospace', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                  {booking.bookingReference}
+                                </TableCell>
+                                <TableCell sx={{ maxWidth: 200 }}>
+                                  <Typography variant="body2" noWrap title={getEventName(booking)}>
+                                    {getEventName(booking)}
+                                  </Typography>
+                                </TableCell>
+                                <TableCell sx={{ maxWidth: 190 }}>
+                                  <Typography variant="body2" noWrap title={getShowtimeDisplay(booking)}>
+                                    {getShowtimeDisplay(booking)}
+                                  </Typography>
+                                </TableCell>
+                                <TableCell sx={{ maxWidth: 170 }}>
+                                  <Typography variant="body2" noWrap title={getCustomerName(booking)}>
+                                    {getCustomerName(booking)}
+                                  </Typography>
+                                </TableCell>
+                                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                  {booking.customerNic || booking.user?.nic || 'N/A'}
+                                </TableCell>
+                                <TableCell align="center">{ticketCount}</TableCell>
+                                <TableCell sx={{ whiteSpace: 'nowrap', fontWeight: 500 }}>
+                                  {booking.totalAmount != null ? `Rs. ${booking.totalAmount.toLocaleString()}` : 'N/A'}
+                                </TableCell>
+                                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                  {formatBookingDate(booking.bookingTime)}
+                                </TableCell>
+                                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                  {formatBookingTime(booking.bookingTime)}
+                                </TableCell>
+                                <TableCell>
+                                  <Chip
+                                    label={booking.status}
+                                    color={getStatusChipColor(booking.status)}
+                                    variant="outlined"
+                                    size="small"
+                                    sx={{ fontWeight: 500 }}
+                                  />
+                                </TableCell>
+                                <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
+                                  <Tooltip title={isExpanded ? 'Hide Ticket QRs' : 'View Ticket QRs'}>
+                                    <IconButton
+                                      size="small"
+                                      color={isExpanded ? 'primary' : 'default'}
+                                      onClick={() => handleToggleExpand(booking.bookingId)}
+                                    >
+                                      <QrCodeIcon fontSize="small" />
+                                    </IconButton>
+                                  </Tooltip>
+                                  <Tooltip title={canRefund ? 'Process Refund' : 'Only confirmed bookings can be refunded'}>
+                                    <span>
+                                      <IconButton
+                                        size="small"
+                                        color="secondary"
+                                        onClick={() => handleOpenRefundDialog(booking)}
+                                        disabled={!canRefund}
+                                      >
+                                        <RefundIcon fontSize="small" />
+                                      </IconButton>
+                                    </span>
+                                  </Tooltip>
+                                </TableCell>
+                              </TableRow>
+
+                              {/* Collapsible Ticket QR Panel */}
+                              <TableRow>
+                                <TableCell
+                                  colSpan={13}
+                                  sx={{
+                                    py: 0,
+                                    px: 0,
+                                    backgroundColor: '#f8fafc',
+                                    borderBottom: isExpanded ? '1px solid rgba(0,0,0,0.12)' : 'none',
+                                  }}
+                                >
+                                  <Collapse in={isExpanded} timeout="auto" unmountOnExit>
+                                    <Box
+                                      sx={{
+                                        p: 2.5,
+                                        position: 'sticky',
+                                        left: 0,
+                                        width: tableContainerWidth > 0 ? `${tableContainerWidth}px` : '100%',
+                                        maxWidth: '100%',
+                                        boxSizing: 'border-box',
+                                      }}
+                                    >
+                                      <Box
+                                        sx={{
+                                          display: 'flex',
+                                          justifyContent: 'space-between',
+                                          alignItems: 'center',
+                                          flexWrap: 'wrap',
+                                          gap: 1,
+                                          mb: 2,
+                                        }}
+                                      >
+                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                          <QrCodeIcon color="primary" fontSize="small" />
+                                          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                                            Purchased Tickets &amp; QR Codes — {booking.bookingReference}
+                                          </Typography>
+                                          <Chip
+                                            label={`${seats.length || ticketCount} Ticket${(seats.length || ticketCount) === 1 ? '' : 's'}`}
+                                            size="small"
+                                            color="primary"
+                                            variant="outlined"
+                                          />
+                                          {seats.length > 1 && (
+                                            <Chip
+                                              icon={<DragIcon sx={{ fontSize: '14px !important' }} />}
+                                              label="Drag to slide"
+                                              size="small"
+                                              variant="outlined"
+                                              sx={{ fontSize: '0.7rem', color: 'text.secondary', borderColor: 'rgba(0,0,0,0.15)' }}
+                                            />
+                                          )}
+                                        </Box>
+                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                          <Typography variant="caption" color="text.secondary">
+                                            {detailedBooking?.customerEmail || booking.customerEmail || booking.user?.email || ''}
+                                            {(detailedBooking?.customerPhone || booking.customerPhone)
+                                              ? ` · ${detailedBooking?.customerPhone || booking.customerPhone}`
+                                              : ''}
+                                          </Typography>
+                                          {seats.length > 1 && (
+                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, ml: 1 }}>
+                                              <IconButton
+                                                size="small"
+                                                onClick={() => handleScrollQrStrip(booking.bookingId, 'left')}
+                                                aria-label="Scroll tickets left"
+                                                sx={{ border: '1px solid rgba(0,0,0,0.12)', bgcolor: '#fff' }}
+                                              >
+                                                <ChevronLeftIcon fontSize="small" />
+                                              </IconButton>
+                                              <IconButton
+                                                size="small"
+                                                onClick={() => handleScrollQrStrip(booking.bookingId, 'right')}
+                                                aria-label="Scroll tickets right"
+                                                sx={{ border: '1px solid rgba(0,0,0,0.12)', bgcolor: '#fff' }}
+                                              >
+                                                <ChevronRightIcon fontSize="small" />
+                                              </IconButton>
+                                            </Box>
+                                          )}
+                                        </Box>
+                                      </Box>
+
+                                      {isInactiveTicketStatus && (
+                                        <Alert
+                                          severity={booking.status === BookingStatus.PENDING ? 'warning' : 'error'}
+                                          sx={{ mb: 2, py: 0.5 }}
+                                        >
+                                          This booking is <strong>{booking.status}</strong> — these ticket QR codes are not valid for venue entry.
+                                        </Alert>
+                                      )}
+
+                                      {isLoadingTickets ? (
+                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 3, justifyContent: 'center' }}>
+                                          <CircularProgress size={24} />
+                                          <Typography variant="body2" color="text.secondary">
+                                            Loading ticket QR codes...
+                                          </Typography>
+                                        </Box>
+                                      ) : ticketError ? (
+                                        <Alert
+                                          severity="error"
+                                          action={
+                                            <Button
+                                              color="inherit"
+                                              size="small"
+                                              onClick={() => {
+                                                setExpandedBookingIds(prev => ({ ...prev, [booking.bookingId]: false }));
+                                                setTimeout(() => handleToggleExpand(booking.bookingId), 0);
+                                              }}
+                                            >
+                                              Retry
+                                            </Button>
+                                          }
+                                        >
+                                          {ticketError}
+                                        </Alert>
+                                      ) : seats.length === 0 ? (
+                                        <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
+                                          No individual ticket records found for this booking.
+                                        </Typography>
+                                      ) : (
+                                        <Box
+                                          ref={(el: HTMLDivElement | null) => {
+                                            qrStripRefs.current[booking.bookingId] = el;
+                                          }}
+                                          onMouseDown={(e) => handleQrStripMouseDown(booking.bookingId, e)}
+                                          sx={{
+                                            display: 'flex',
+                                            flexWrap: 'nowrap',
+                                            gap: 2,
+                                            overflowX: 'auto',
+                                            pb: 1.5,
+                                            pt: 0.5,
+                                            px: 0.5,
+                                            cursor: draggingBookingId === booking.bookingId ? 'grabbing' : 'grab',
+                                            userSelect: 'none',
+                                            WebkitOverflowScrolling: 'touch',
+                                            '&::-webkit-scrollbar': { height: 7 },
+                                            '&::-webkit-scrollbar-track': {
+                                              backgroundColor: 'rgba(0,0,0,0.05)',
+                                              borderRadius: 4,
+                                            },
+                                            '&::-webkit-scrollbar-thumb': {
+                                              backgroundColor: 'rgba(25, 118, 210, 0.35)',
+                                              borderRadius: 4,
+                                              '&:hover': { backgroundColor: 'rgba(25, 118, 210, 0.55)' },
+                                            },
+                                          }}
+                                        >
+                                          {seats.map((seat, idx) => {
+                                            const qrSrc = seat.ticketQrCodeBase64 || detailedBooking?.qrCodeBase64;
+                                            const seatLabel = getSeatLabel(seat);
+                                            const ticketCode = seat.ticketCode || `TICKET-${idx + 1}`;
+
+                                            return (
+                                              <Box
+                                                key={seat.bookingSeatId || `${booking.bookingId}-${idx}`}
+                                                sx={{ minWidth: 245, maxWidth: 245, flexShrink: 0 }}
+                                              >
+                                                <Card
+                                                  variant="outlined"
+                                                  sx={{
+                                                    borderRadius: 2,
+                                                    height: '100%',
+                                                    opacity: isInactiveTicketStatus ? 0.72 : 1,
+                                                    borderColor: seat.checkedIn ? 'success.main' : 'divider',
+                                                  }}
+                                                >
+                                                  <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
+                                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+                                                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                                                        Ticket {idx + 1} of {seats.length}
+                                                      </Typography>
+                                                      <Chip
+                                                        size="small"
+                                                        icon={seat.checkedIn ? <CheckCircleIcon /> : <PendingCheckInIcon />}
+                                                        label={seat.checkedIn ? 'Checked In' : 'Not Checked In'}
+                                                        color={seat.checkedIn ? 'success' : 'default'}
+                                                        variant={seat.checkedIn ? 'filled' : 'outlined'}
+                                                        sx={{ height: 22, fontSize: '0.7rem' }}
+                                                      />
+                                                    </Box>
+
+                                                    <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.5 }} noWrap title={seatLabel}>
+                                                      {seatLabel}
+                                                    </Typography>
+
+                                                    <Typography
+                                                      variant="caption"
+                                                      sx={{
+                                                        display: 'block',
+                                                        fontFamily: 'monospace',
+                                                        fontWeight: 600,
+                                                        color: 'primary.main',
+                                                        mb: 0.5,
+                                                      }}
+                                                    >
+                                                      {ticketCode}
+                                                    </Typography>
+
+                                                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
+                                                      Price: Rs. {seat.price != null ? Number(seat.price).toLocaleString() : '0'}
+                                                    </Typography>
+
+                                                    <Divider sx={{ mb: 1.5 }} />
+
+                                                    {qrSrc ? (
+                                                      <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 }}>
+                                                        <Box
+                                                          onClick={() => {
+                                                            if (dragStateRef.current.didDrag) return;
+                                                            const sched = booking.eventSchedule || booking.event?.eventSchedules?.find((s: any) => s.scheduleId === booking.scheduleId);
+                                                            setQrPreview({
+                                                              qrBase64: qrSrc,
+                                                              ticketCode,
+                                                              seatLabel,
+                                                              section: seat.section,
+                                                              bookingReference: booking.bookingReference,
+                                                              eventName: getEventName(booking),
+                                                              eventDate: sched?.scheduleDate
+                                                                ? new Date(sched.scheduleDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                                                                : detailedBooking?.scheduleDate || booking.scheduleDate,
+                                                              eventTime: sched?.startTime
+                                                                ? `${sched.startTime.substring(0, 5)}${sched.endTime ? ` - ${sched.endTime.substring(0, 5)}` : ''}`
+                                                                : detailedBooking?.scheduleStartTime || booking.scheduleStartTime,
+                                                              venueName: detailedBooking?.venueName || booking.venueName || booking.event?.venue?.name,
+                                                              issuedAt: booking.bookingTime
+                                                                ? `${formatBookingDate(booking.bookingTime)}, ${formatBookingTime(booking.bookingTime)}`
+                                                                : undefined,
+                                                              customerName: getCustomerName(booking),
+                                                              passIndex: idx + 1,
+                                                              totalPasses: seats.length,
+                                                            });
+                                                          }}
+                                                          sx={{
+                                                            p: 1,
+                                                            bgcolor: '#ffffff',
+                                                            border: '1px solid rgba(0,0,0,0.12)',
+                                                            borderRadius: 1.5,
+                                                            cursor: draggingBookingId === booking.bookingId ? 'grabbing' : 'pointer',
+                                                            transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                                                            '&:hover': {
+                                                              transform: 'scale(1.03)',
+                                                              boxShadow: 2,
+                                                            },
+                                                          }}
+                                                          title="Click to enlarge QR code (or drag to slide)"
+                                                        >
+                                                          <img
+                                                            src={`data:image/png;base64,${qrSrc}`}
+                                                            alt={`QR for ${ticketCode}`}
+                                                            draggable={false}
+                                                            style={{ width: 124, height: 124, display: 'block', pointerEvents: 'none' }}
+                                                          />
+                                                        </Box>
+                                                        <Button
+                                                          size="small"
+                                                          variant="text"
+                                                          startIcon={<DownloadIcon sx={{ fontSize: 16 }} />}
+                                                          onClick={() =>
+                                                            handleDownloadQr(
+                                                              qrSrc,
+                                                              booking,
+                                                              detailedBooking,
+                                                              seatLabel,
+                                                              seat.section,
+                                                              ticketCode,
+                                                              idx + 1,
+                                                              seats.length
+                                                            )
+                                                          }
+                                                          sx={{ fontSize: '0.72rem', textTransform: 'none', py: 0.25 }}
+                                                        >
+                                                          Download QR
+                                                        </Button>
+                                                      </Box>
+                                                    ) : (
+                                                      <Typography variant="caption" color="text.secondary">
+                                                        QR unavailable
+                                                      </Typography>
+                                                    )}
+                                                  </CardContent>
+                                                </Card>
+                                              </Box>
+                                            );
+                                          })}
+                                        </Box>
+                                      )}
+                                    </Box>
+                                  </Collapse>
+                                </TableCell>
+                              </TableRow>
+                            </React.Fragment>
+                          );
+                        })
+                      )}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+
+                <TablePagination
+                  component="div"
+                  count={totalBookings}
+                  page={page}
+                  onPageChange={handleChangePage}
+                  rowsPerPage={rowsPerPage}
+                  onRowsPerPageChange={handleChangeRowsPerPage}
+                  rowsPerPageOptions={[10, 25, 50, 100]}
+                />
+              </>
             )}
           </Paper>
         </Grid>
       </Grid>
+
+      {/* Enlarged QR Preview Dialog */}
+      <Dialog open={Boolean(qrPreview)} onClose={() => setQrPreview(null)} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', pb: 1 }}>
+          <Box>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              {qrPreview?.seatLabel}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {qrPreview?.bookingReference} · {qrPreview?.customerName}
+            </Typography>
+          </Box>
+          <IconButton size="small" onClick={() => setQrPreview(null)}>
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ textAlign: 'center', pt: 2 }}>
+          {qrPreview && (
+            <>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                {qrPreview.eventName}
+              </Typography>
+              <Box
+                sx={{
+                  display: 'inline-block',
+                  p: 2,
+                  bgcolor: '#ffffff',
+                  border: '1px solid rgba(0,0,0,0.12)',
+                  borderRadius: 2,
+                }}
+              >
+                <img
+                  src={`data:image/png;base64,${qrPreview.qrBase64}`}
+                  alt={`QR for ${qrPreview.ticketCode}`}
+                  style={{ width: 240, height: 240, display: 'block' }}
+                />
+              </Box>
+              <Typography
+                variant="body2"
+                sx={{ fontFamily: 'monospace', fontWeight: 700, color: 'primary.main', mt: 2 }}
+              >
+                {qrPreview.ticketCode}
+              </Typography>
+            </>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setQrPreview(null)}>Close</Button>
+          {qrPreview && (
+            <Button
+              variant="contained"
+              startIcon={<DownloadIcon />}
+              onClick={() =>
+                downloadLabeledTicketQrImage({
+                  qrBase64: qrPreview.qrBase64,
+                  bookingReference: qrPreview.bookingReference,
+                  eventName: qrPreview.eventName,
+                  eventDate: qrPreview.eventDate,
+                  eventTime: qrPreview.eventTime,
+                  venueName: qrPreview.venueName,
+                  seatLabel: qrPreview.seatLabel,
+                  section: qrPreview.section,
+                  ticketCode: qrPreview.ticketCode,
+                  issuedAt: qrPreview.issuedAt,
+                  customerName: qrPreview.customerName,
+                  passIndex: qrPreview.passIndex,
+                  totalPasses: qrPreview.totalPasses,
+                })
+              }
+            >
+              Download PNG
+            </Button>
+          )}
+        </DialogActions>
+      </Dialog>
 
       {/* Bulk Delete Confirmation Dialog */}
       <Dialog
@@ -523,15 +1191,15 @@ const Bookings: React.FC = () => {
           </Typography>
         </DialogContent>
         <DialogActions sx={{ p: 2, backgroundColor: '#f5f5f5' }}>
-          <Button 
+          <Button
             onClick={() => setIsBulkDeleteDialogOpen(false)}
             sx={{ fontWeight: 500 }}
           >
             Cancel
           </Button>
-          <Button 
-            variant="contained" 
-            color="error" 
+          <Button
+            variant="contained"
+            color="error"
             onClick={confirmBulkDelete}
             sx={{ fontWeight: 500 }}
           >
@@ -539,7 +1207,7 @@ const Bookings: React.FC = () => {
           </Button>
         </DialogActions>
       </Dialog>
-      
+
       {/* Refund Confirmation Dialog */}
       <Dialog
         open={isRefundDialogOpen}
@@ -557,7 +1225,7 @@ const Bookings: React.FC = () => {
           <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
             This will refund the full amount of <strong>Rs. {selectedBookingForRefund?.totalAmount?.toLocaleString()}</strong> to the customer.
           </Typography>
-          
+
           <TextField
             fullWidth
             label="Refund Reason"
@@ -572,16 +1240,16 @@ const Bookings: React.FC = () => {
           />
         </DialogContent>
         <DialogActions sx={{ p: 2, backgroundColor: '#f5f5f5' }}>
-          <Button 
+          <Button
             onClick={handleCloseRefundDialog}
             disabled={isRefundProcessing}
             sx={{ fontWeight: 500 }}
           >
             Cancel
           </Button>
-          <Button 
-            variant="contained" 
-            color="secondary" 
+          <Button
+            variant="contained"
+            color="secondary"
             onClick={processRefund}
             disabled={isRefundProcessing || !refundReason.trim()}
             startIcon={isRefundProcessing ? <CircularProgress size={20} color="inherit" /> : <RefundIcon />}

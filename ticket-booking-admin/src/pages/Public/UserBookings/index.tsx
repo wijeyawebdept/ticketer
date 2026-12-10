@@ -17,12 +17,20 @@ import {
   TableCell,
   TableHead,
   TableRow,
+  Tooltip,
 } from '@mui/material';
-import { Refresh as RefreshIcon, ReceiptLong as ReceiptIcon, Close as CloseIcon, Print as PrintIcon } from '@mui/icons-material';
+import {
+  Refresh as RefreshIcon,
+  ReceiptLong as ReceiptIcon,
+  Close as CloseIcon,
+  Print as PrintIcon,
+  Image as ImageIcon,
+} from '@mui/icons-material';
 import { DataGrid, GridColDef } from '@mui/x-data-grid';
 import PublicNavbar from '../../../components/public/PublicNavbar';
 import { BookingService } from '../../../services';
 import { Booking, BookingStatus } from '../../../types';
+import { downloadReceiptAsImage, printFormattedReceipt, ReceiptImageData } from '../../../utils/receiptImageGenerator';
 
 const UserBookings: React.FC = () => {
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -140,24 +148,59 @@ const UserBookings: React.FC = () => {
   const fmtTime = (d?: string) => d ? new Date(d).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : '';
   const fmtDateTime = (d?: string) => d ? `${fmt(d)} at ${fmtTime(d)}` : 'N/A';
 
+  const buildBookingReceiptData = (): ReceiptImageData | null => {
+    if (!receiptBooking) return null;
+    const seats = receiptBooking.seats || [];
+    return {
+      bookingReference: receiptBooking.bookingReference || receiptBooking.bookingId?.slice(0, 8).toUpperCase(),
+      statusLabel: receiptBooking.status === BookingStatus.CONFIRMED ? 'PAYMENT CONFIRMED' : receiptBooking.status,
+      eventName: receiptBooking.eventName || 'N/A',
+      eventDate: receiptBooking.scheduleDate ? fmt(receiptBooking.scheduleDate) : undefined,
+      eventTime: receiptBooking.scheduleStartTime
+        ? `${receiptBooking.scheduleStartTime}${receiptBooking.scheduleEndTime ? ` – ${receiptBooking.scheduleEndTime}` : ''}`
+        : undefined,
+      venueName: receiptBooking.venueName
+        ? `${receiptBooking.venueName}${receiptBooking.venueAddress ? `, ${receiptBooking.venueAddress}` : ''}`
+        : undefined,
+      ticketCount: receiptBooking.ticketCount ?? seats.length,
+      passes: seats.map((s) => ({
+        seatLabel: s.isSharedAreaTicket
+          ? `Shared Area #${s.sharedAreaNumber || 1}`
+          : s.seatRow && s.seatNumber
+            ? `Row ${s.seatRow}, Seat ${s.seatNumber}`
+            : s.seatNumber
+              ? `Seat ${s.seatNumber}`
+              : s.venueSeatId || 'Ticket',
+        section: s.section,
+        ticketCode: s.ticketCode,
+        qrBase64: s.ticketQrCodeBase64 || receiptBooking.qrCodeBase64,
+      })),
+      fallbackQrBase64: receiptBooking.qrCodeBase64,
+      amountFormatted: `LKR ${(receiptBooking.totalAmount ?? 0).toLocaleString()}`,
+      discountLabel:
+        Number(receiptBooking.discountAmount || 0) > 0
+          ? `Discount${receiptBooking.discountInfo ? ` (${receiptBooking.discountInfo})` : ''}`
+          : undefined,
+      discountFormatted:
+        Number(receiptBooking.discountAmount || 0) > 0
+          ? `- LKR ${Number(receiptBooking.discountAmount).toLocaleString()}`
+          : undefined,
+      paymentStatus: receiptBooking.status === BookingStatus.CONFIRMED ? 'PAID' : receiptBooking.status,
+      paymentDate: fmtDateTime(receiptBooking.bookingTime || receiptBooking.bookingDate),
+      issuedAt: fmtDateTime(receiptBooking.bookingTime || receiptBooking.bookingDate),
+    };
+  };
+
+  const handleDownloadImage = async () => {
+    const data = buildBookingReceiptData();
+    if (!data) return;
+    await downloadReceiptAsImage(data);
+  };
+
   const handlePrint = () => {
-    if (!receiptRef.current) return;
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    printWindow.document.write(`
-      <html><head><title>Booking Receipt</title>
-      <style>
-        body { font-family: Arial, sans-serif; color: #111; padding: 24px; }
-        h2 { color: #cc0033; } table { width: 100%; border-collapse: collapse; margin-top: 16px; }
-        th, td { border: 1px solid #ddd; padding: 8px 12px; text-align: left; font-size: 13px; }
-        th { background: #f5f5f5; font-weight: 600; }
-        .label { color: #555; font-size: 12px; } .value { font-weight: 600; }
-        .total { font-size: 16px; font-weight: 700; color: #cc0033; }
-      </style></head><body>
-      ${receiptRef.current.innerHTML}
-      </body></html>`);
-    printWindow.document.close();
-    printWindow.print();
+    const data = buildBookingReceiptData();
+    if (!data) return;
+    printFormattedReceipt(data);
   };
 
   const columns: GridColDef[] = [
@@ -273,9 +316,16 @@ const UserBookings: React.FC = () => {
             <Typography variant="h6" sx={{ fontWeight: 700, color: '#fff' }}>Booking Receipt</Typography>
           </Box>
           <Box sx={{ display: 'flex', gap: 1 }}>
-            <IconButton onClick={handlePrint} size="small" sx={{ color: 'rgba(255,255,255,0.6)', '&:hover': { color: '#fff' } }}>
-              <PrintIcon fontSize="small" />
-            </IconButton>
+            <Tooltip title="Save Receipt as Image (PNG)">
+              <IconButton onClick={handleDownloadImage} size="small" sx={{ color: 'rgba(255,255,255,0.6)', '&:hover': { color: '#ff1955' } }}>
+                <ImageIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="Save as PDF / Print">
+              <IconButton onClick={handlePrint} size="small" sx={{ color: 'rgba(255,255,255,0.6)', '&:hover': { color: '#fff' } }}>
+                <PrintIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
             <IconButton onClick={() => setReceiptBooking(null)} size="small" sx={{ color: 'rgba(255,255,255,0.6)', '&:hover': { color: '#fff' } }}>
               <CloseIcon fontSize="small" />
             </IconButton>

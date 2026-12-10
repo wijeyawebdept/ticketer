@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.ticket.ticket_booking_system.dto.response.BookingResponse;
 import com.ticket.ticket_booking_system.entity.Booking;
 import com.ticket.ticket_booking_system.service.BookingService;
 
@@ -58,6 +59,15 @@ public class AdminBookingController {
     public ResponseEntity<Booking> getBookingById(@PathVariable String bookingId) {
         Booking booking = bookingService.getBookingById(bookingId);
         return ResponseEntity.ok(booking);
+    }
+
+    /**
+     * Get booking ticket details and individual QR codes by ID
+     */
+    @GetMapping("/{bookingId}/tickets")
+    public ResponseEntity<BookingResponse> getBookingTicketsWithQr(@PathVariable String bookingId) {
+        BookingResponse response = bookingService.getBookingDetailsWithQr(bookingId);
+        return ResponseEntity.ok(response);
     }
 
     /**

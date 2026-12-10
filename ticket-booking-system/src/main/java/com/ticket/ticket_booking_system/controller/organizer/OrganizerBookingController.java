@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.ticket.ticket_booking_system.dto.response.BookingResponse;
 import com.ticket.ticket_booking_system.entity.Booking;
 import com.ticket.ticket_booking_system.entity.Organizer;
 import com.ticket.ticket_booking_system.entity.OrganizerEmployee;
@@ -91,6 +92,29 @@ public class OrganizerBookingController {
         }
         
         return ResponseEntity.ok(booking);
+    }
+
+    /**
+     * Get booking ticket details and individual QR codes by ID
+     */
+    @GetMapping("/{bookingId}/tickets")
+    public ResponseEntity<?> getBookingTicketsWithQr(
+            @PathVariable String bookingId,
+            Authentication authentication) {
+        UUID organizerId = getOrganizerIdFromAuth(authentication);
+        if (organizerId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body("Unable to identify organizer");
+        }
+
+        Booking booking = bookingService.getBookingByIdWithDetails(UUID.fromString(bookingId));
+        if (!verifyBookingOwnership(booking, organizerId)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body("You do not have permission to access this booking");
+        }
+
+        BookingResponse response = bookingService.getBookingDetailsWithQr(bookingId);
+        return ResponseEntity.ok(response);
     }
 
     /**

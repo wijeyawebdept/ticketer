@@ -8,13 +8,27 @@ import {
   Button,
   CircularProgress,
   Alert,
+  Menu,
+  MenuItem,
+  ListItemIcon,
+  ListItemText,
 } from '@mui/material';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import DownloadIcon from '@mui/icons-material/Download';
+import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
+import PictureAsPdfIcon from '@mui/icons-material/PictureAsPdf';
+import ImageIcon from '@mui/icons-material/Image';
+import CollectionsIcon from '@mui/icons-material/Collections';
 import paymentService, { PaymentVerificationResponse } from '../../../services/payment.service';
 import bookingService from '../../../services/booking.service';
 import { Booking, BookingSeatInfo } from '../../../types';
 import { useCurrency } from '../../../context/CurrencyContext';
+import {
+  downloadReceiptAsImage,
+  downloadIndividualPassImages,
+  printFormattedReceipt,
+  ReceiptImageData,
+} from '../../../utils/receiptImageGenerator';
 
 const PaymentSuccess: React.FC = () => {
   const navigate = useNavigate();
@@ -26,6 +40,8 @@ const PaymentSuccess: React.FC = () => {
   const [verificationResult, setVerificationResult] = useState<PaymentVerificationResponse | null>(null);
   const [receiptBooking, setReceiptBooking] = useState<Booking | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [downloadMenuAnchor, setDownloadMenuAnchor] = useState<null | HTMLElement>(null);
+  const [downloadingImage, setDownloadingImage] = useState(false);
 
   const bookingId = searchParams.get('bookingId');
   const resultIndicator = searchParams.get('resultIndicator') || undefined;
@@ -160,8 +176,79 @@ const PaymentSuccess: React.FC = () => {
     };
   }, [verificationResult, confirmedBookingId]);
 
-  const handleDownloadReceipt = () => {
-    window.print();
+  const buildReceiptImageData = (): ReceiptImageData | null => {
+    if (!verificationResult) return null;
+    const vr = verificationResult;
+    const seats = receiptBooking?.seats || [];
+    const passes = seats.map((seat) => ({
+      seatLabel: getSeatLabel(seat),
+      section: seat.section,
+      ticketCode: seat.ticketCode,
+      qrBase64: seat.ticketQrCodeBase64 || receiptBooking?.qrCodeBase64,
+    }));
+
+    return {
+      bookingReference: vr.bookingReference || receiptBooking?.bookingReference || 'N/A',
+      statusLabel: 'PAYMENT CONFIRMED',
+      eventName: vr.eventName || receiptBooking?.eventName,
+      eventDate: vr.eventDate || receiptBooking?.scheduleDate,
+      eventTime: vr.eventTime || receiptBooking?.scheduleStartTime,
+      venueName: vr.venueName || receiptBooking?.venueName,
+      ticketCount: vr.ticketCount ?? receiptBooking?.ticketCount ?? (seats.length || undefined),
+      passes,
+      fallbackLines: vr.seatDetails ? vr.seatDetails.split('\n').filter(Boolean) : undefined,
+      fallbackQrBase64: receiptBooking?.qrCodeBase64,
+      amountFormatted: formatCurrency(vr.amount ?? receiptBooking?.totalAmount ?? 0),
+      discountLabel:
+        Number(vr.discountAmount || 0) > 0
+          ? `Discount${vr.discountInfo ? ` (${vr.discountInfo})` : ''}`
+          : undefined,
+      discountFormatted:
+        Number(vr.discountAmount || 0) > 0
+          ? `- ${formatCurrency(vr.discountAmount!)}`
+          : undefined,
+      paymentStatus: 'PAID',
+      transactionId: vr.transactionId,
+      paymentDate: vr.paymentDate,
+    };
+  };
+
+  const handleDownloadPdf = () => {
+    setDownloadMenuAnchor(null);
+    const data = buildReceiptImageData();
+    if (data) {
+      printFormattedReceipt(data);
+    } else {
+      setTimeout(() => window.print(), 100);
+    }
+  };
+
+  const handleDownloadReceiptImage = async () => {
+    setDownloadMenuAnchor(null);
+    const data = buildReceiptImageData();
+    if (!data) return;
+    setDownloadingImage(true);
+    try {
+      await downloadReceiptAsImage(data);
+    } catch (err) {
+      console.error('Failed to save receipt as image:', err);
+    } finally {
+      setDownloadingImage(false);
+    }
+  };
+
+  const handleDownloadPassImages = async () => {
+    setDownloadMenuAnchor(null);
+    const data = buildReceiptImageData();
+    if (!data) return;
+    setDownloadingImage(true);
+    try {
+      await downloadIndividualPassImages(data);
+    } catch (err) {
+      console.error('Failed to save ticket pass images:', err);
+    } finally {
+      setDownloadingImage(false);
+    }
   };
 
   const handleViewBookings = () => navigate('/bookings');
@@ -187,7 +274,7 @@ const PaymentSuccess: React.FC = () => {
       {/* ── Print-only global styles ── */}
       <style>{`
         @media print {
-          @page { margin: 10mm; }
+          @page { margin: 8mm; }
           body { background: #ffffff !important; }
           body * { visibility: hidden !important; }
           #print-receipt, #print-receipt * {
@@ -200,6 +287,7 @@ const PaymentSuccess: React.FC = () => {
             top: 0 !important; left: 0 !important;
             width: 100% !important;
             background: #1b222c !important;
+            break-inside: avoid;
           }
           #print-receipt > div { margin-bottom: 0 !important; }
           .no-print { display: none !important; }
@@ -470,13 +558,61 @@ const PaymentSuccess: React.FC = () => {
                 <Box sx={{ display: 'flex', gap: 2, justifyContent: 'center', flexWrap: 'wrap', mt: 1 }} className="no-print">
                   <Button
                     variant="contained"
-                    startIcon={<DownloadIcon />}
-                    onClick={handleDownloadReceipt}
+                    startIcon={downloadingImage ? <CircularProgress size={18} color="inherit" /> : <DownloadIcon />}
+                    endIcon={<ArrowDropDownIcon />}
+                    onClick={(e) => setDownloadMenuAnchor(e.currentTarget)}
+                    disabled={downloadingImage}
                     size="large"
                     sx={{ bgcolor: '#ff1955', '&:hover': { bgcolor: '#e0154b' } }}
                   >
-                    Download Receipt
+                    {downloadingImage ? 'Saving Image...' : 'Download Receipt'}
                   </Button>
+                  <Menu
+                    anchorEl={downloadMenuAnchor}
+                    open={Boolean(downloadMenuAnchor)}
+                    onClose={() => setDownloadMenuAnchor(null)}
+                    PaperProps={{
+                      sx: {
+                        bgcolor: '#1b222c',
+                        color: '#ffffff',
+                        border: '1px solid rgba(255,25,85,0.3)',
+                        minWidth: 240,
+                      },
+                    }}
+                  >
+                    <MenuItem onClick={handleDownloadReceiptImage}>
+                      <ListItemIcon>
+                        <ImageIcon fontSize="small" sx={{ color: '#ff1955' }} />
+                      </ListItemIcon>
+                      <ListItemText
+                        primary="Save as Image (PNG)"
+                        secondary="Full receipt with all QR codes"
+                        secondaryTypographyProps={{ sx: { color: 'rgba(255,255,255,0.55)', fontSize: '0.72rem' } }}
+                      />
+                    </MenuItem>
+                    {(receiptBooking?.seats?.length ?? 0) > 1 && (
+                      <MenuItem onClick={handleDownloadPassImages}>
+                        <ListItemIcon>
+                          <CollectionsIcon fontSize="small" sx={{ color: '#fcd0a5' }} />
+                        </ListItemIcon>
+                        <ListItemText
+                          primary={`Save ${receiptBooking!.seats!.length} Individual Passes (PNG)`}
+                          secondary="One image per ticket to share easily"
+                          secondaryTypographyProps={{ sx: { color: 'rgba(255,255,255,0.55)', fontSize: '0.72rem' } }}
+                        />
+                      </MenuItem>
+                    )}
+                    <MenuItem onClick={handleDownloadPdf}>
+                      <ListItemIcon>
+                        <PictureAsPdfIcon fontSize="small" sx={{ color: '#60a5fa' }} />
+                      </ListItemIcon>
+                      <ListItemText
+                        primary="Save as PDF / Print"
+                        secondary="Open browser print dialog"
+                        secondaryTypographyProps={{ sx: { color: 'rgba(255,255,255,0.55)', fontSize: '0.72rem' } }}
+                      />
+                    </MenuItem>
+                  </Menu>
                   <Button
                     variant="contained"
                     onClick={handleViewBookings}

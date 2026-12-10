@@ -983,6 +983,17 @@ public class BookingService {
     }
     
     /**
+     * Get a single booking mapped to BookingResponse including master and per-ticket QR codes.
+     */
+    @Transactional(readOnly = true)
+    public BookingResponse getBookingDetailsWithQr(String bookingId) {
+        UUID uuid = UUID.fromString(bookingId);
+        Booking booking = bookingRepository.findByIdWithDetails(uuid)
+                .orElseThrow(() -> new RuntimeException("Booking not found with ID: " + bookingId));
+        return mapToBookingResponse(booking);
+    }
+
+    /**
      * Map Booking entity to BookingResponse DTO
      */
     private BookingResponse mapToBookingResponse(Booking booking) {
