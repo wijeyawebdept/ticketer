@@ -890,7 +890,8 @@ const Bookings: React.FC = () => {
                                             detailedBooking.cardIssuer ||
                                             detailedBooking.cardMaskedNumber ||
                                             detailedBooking.cardLast4 ||
-                                            detailedBooking.cardExpiry)
+                                            detailedBooking.cardExpiry ||
+                                            detailedBooking.cardholderName)
                                             ? detailedBooking
                                             : booking;
                                         const hasCardInfo = Boolean(
@@ -899,60 +900,117 @@ const Bookings: React.FC = () => {
                                             cardSource.cardIssuer ||
                                             cardSource.cardMaskedNumber ||
                                             cardSource.cardLast4 ||
-                                            cardSource.cardExpiry
+                                            cardSource.cardExpiry ||
+                                            cardSource.cardholderName
                                         );
-                                        if (!hasCardInfo) return null;
+                                        const cardTypeLabel = [
+                                          cardSource.cardScheme || cardSource.cardBrand,
+                                          cardSource.cardFundingMethod,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ');
+                                        const maskedCardLabel =
+                                          cardSource.cardMaskedNumber ||
+                                          (cardSource.cardLast4 ? `•••• ${cardSource.cardLast4}` : '');
+
                                         return (
                                           <Paper
                                             variant="outlined"
                                             sx={{
-                                              p: 1.5,
+                                              p: 2,
                                               mb: 2,
                                               borderRadius: 2,
                                               bgcolor: '#ffffff',
-                                              display: 'flex',
-                                              alignItems: 'center',
-                                              flexWrap: 'wrap',
-                                              gap: 1.5,
                                             }}
                                           >
-                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mr: 0.5 }}>
-                                              <CreditCardIcon color="primary" fontSize="small" />
-                                              <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', color: 'text.secondary' }}>
-                                                Payment Card
-                                              </Typography>
+                                            <Box
+                                              sx={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                flexWrap: 'wrap',
+                                                gap: 1,
+                                                mb: hasCardInfo ? 1.5 : 0,
+                                              }}
+                                            >
+                                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                                                <CreditCardIcon color="primary" fontSize="small" />
+                                                <Typography
+                                                  variant="subtitle2"
+                                                  sx={{ fontWeight: 700, color: '#1976d2' }}
+                                                >
+                                                  Payment Card Details
+                                                </Typography>
+                                                {cardTypeLabel && (
+                                                  <Chip
+                                                    size="small"
+                                                    color="primary"
+                                                    variant="outlined"
+                                                    label={cardTypeLabel}
+                                                    sx={{ fontWeight: 600, ml: 0.5 }}
+                                                  />
+                                                )}
+                                              </Box>
+                                              {!hasCardInfo && (
+                                                <Typography variant="caption" color="text.secondary">
+                                                  {isInactiveTicketStatus
+                                                    ? 'No card payment completed for this booking.'
+                                                    : 'Card details not recorded yet (use "Sync Past Card Details" in Transactions to backfill).'}
+                                                </Typography>
+                                              )}
                                             </Box>
-                                            {(cardSource.cardScheme || cardSource.cardBrand) && (
-                                              <Chip
-                                                size="small"
-                                                color="primary"
-                                                variant="outlined"
-                                                label={[
-                                                  cardSource.cardScheme || cardSource.cardBrand,
-                                                  cardSource.cardFundingMethod,
-                                                ].filter(Boolean).join(' · ')}
-                                                sx={{ fontWeight: 600 }}
-                                              />
-                                            )}
-                                            {cardSource.cardIssuer && (
-                                              <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                                                Bank: {cardSource.cardIssuer}
-                                              </Typography>
-                                            )}
-                                            {(cardSource.cardMaskedNumber || cardSource.cardLast4) && (
-                                              <Typography variant="body2" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
-                                                Card: {cardSource.cardMaskedNumber || `•••• ${cardSource.cardLast4}`}
-                                              </Typography>
-                                            )}
-                                            {cardSource.cardExpiry && (
-                                              <Typography variant="body2" color="text.secondary">
-                                                Exp: {cardSource.cardExpiry}
-                                              </Typography>
-                                            )}
-                                            {cardSource.cardholderName && (
-                                              <Typography variant="body2" color="text.secondary">
-                                                Name: {cardSource.cardholderName}
-                                              </Typography>
+
+                                            {hasCardInfo && (
+                                              <Grid container spacing={2}>
+                                                <Grid item xs={6} sm={4} md={2}>
+                                                  <Typography variant="caption" color="text.secondary" display="block">
+                                                    Card Type
+                                                  </Typography>
+                                                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                                    {cardTypeLabel || 'N/A'}
+                                                  </Typography>
+                                                </Grid>
+                                                <Grid item xs={6} sm={4} md={3}>
+                                                  <Typography variant="caption" color="text.secondary" display="block">
+                                                    Issuing Bank
+                                                  </Typography>
+                                                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                                    {cardSource.cardIssuer || 'N/A'}
+                                                  </Typography>
+                                                </Grid>
+                                                <Grid item xs={6} sm={4} md={2.5}>
+                                                  <Typography variant="caption" color="text.secondary" display="block">
+                                                    Masked Card
+                                                  </Typography>
+                                                  <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                                                    {maskedCardLabel || 'N/A'}
+                                                  </Typography>
+                                                </Grid>
+                                                <Grid item xs={6} sm={4} md={1.5}>
+                                                  <Typography variant="caption" color="text.secondary" display="block">
+                                                    Expiry
+                                                  </Typography>
+                                                  <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                                                    {cardSource.cardExpiry || 'N/A'}
+                                                  </Typography>
+                                                </Grid>
+                                                <Grid item xs={6} sm={4} md={1.5}>
+                                                  <Typography variant="caption" color="text.secondary" display="block">
+                                                    Cardholder
+                                                  </Typography>
+                                                  <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                                                    {cardSource.cardholderName || 'N/A'}
+                                                  </Typography>
+                                                </Grid>
+                                                <Grid item xs={6} sm={4} md={1.5}>
+                                                  <Typography variant="caption" color="text.secondary" display="block">
+                                                    Brand
+                                                  </Typography>
+                                                  <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                                                    {cardSource.cardBrand || 'N/A'}
+                                                  </Typography>
+                                                </Grid>
+                                              </Grid>
                                             )}
                                           </Paper>
                                         );
