@@ -352,14 +352,14 @@ public class SeatServiceImpl implements SeatService {
         }
 
         try {
-            // Use UTC time for consistency
-            LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+            // Use the same application timezone (Asia/Colombo) as holdSeats()
+            LocalDateTime now = LocalDateTime.now();
             String jobId = "seat-cleanup-" + Thread.currentThread().getName() + "-" + Instant.now().toEpochMilli();
 
-            logger.debug("[{}] Starting expired seat holds release at {}", jobId, nowUtc);
+            logger.debug("[{}] Starting expired seat holds release at {}", jobId, now);
 
             // Find expired holds before releasing them to notify users
-            List<Seat> expiredSeats = seatRepository.findExpiredHolds(nowUtc);
+            List<Seat> expiredSeats = seatRepository.findExpiredHolds(now);
 
             if (expiredSeats.isEmpty()) {
                 logger.debug("[{}] No expired seat holds to release", jobId);
@@ -367,7 +367,7 @@ public class SeatServiceImpl implements SeatService {
             }
 
             // Release expired holds
-            int released = seatRepository.releaseExpiredHolds(nowUtc);
+            int released = seatRepository.releaseExpiredHolds(now);
             logger.info("[{}] Released {} expired seat holds", jobId, released);
 
             // Notify WebSocket subscribers about released seats

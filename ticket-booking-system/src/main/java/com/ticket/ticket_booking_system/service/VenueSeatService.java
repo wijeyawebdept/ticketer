@@ -687,13 +687,13 @@ public class VenueSeatService {
         }
 
         try {
-            // Use UTC time for consistency
-            LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+            // Use the same application timezone (Asia/Colombo) as holdSeats()
+            LocalDateTime now = LocalDateTime.now();
             String jobId = "cleanup-" + Thread.currentThread().getName() + "-" + Instant.now().toEpochMilli();
 
-            log.info("[{}] Starting expired holds cleanup at {}", jobId, nowUtc);
+            log.info("[{}] Starting expired holds cleanup at {}", jobId, now);
 
-            int deleted = seatHoldRepository.deleteExpiredHolds(nowUtc);
+            int deleted = seatHoldRepository.deleteExpiredHolds(now);
 
             if (deleted > 0) {
                 log.info("[{}] Cleaned up {} expired seat holds", jobId, deleted);

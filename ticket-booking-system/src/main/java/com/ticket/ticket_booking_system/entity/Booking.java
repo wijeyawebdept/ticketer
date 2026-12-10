@@ -2,6 +2,7 @@ package com.ticket.ticket_booking_system.entity;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -138,7 +139,7 @@ public class Booking {
 
     @PrePersist
     protected void onCreate() {
-        bookingTime = LocalDateTime.now();
+        bookingTime = LocalDateTime.now(ZoneId.of("Asia/Colombo"));
         if (status == null) {
             status = BookingStatus.PENDING;
         }
