@@ -36,6 +36,7 @@ import com.ticket.ticket_booking_system.repository.BookingRepository;
 import com.ticket.ticket_booking_system.repository.TransactionRepository;
 import com.ticket.ticket_booking_system.repository.EventRepository;
 import com.ticket.ticket_booking_system.repository.EventScheduleRepository;
+import com.ticket.ticket_booking_system.repository.SeatHoldRepository;
 import com.ticket.ticket_booking_system.repository.TicketCategoryRepository;
 import com.ticket.ticket_booking_system.repository.UserRepository;
 import com.ticket.ticket_booking_system.repository.VenueSeatRepository;
@@ -63,6 +64,7 @@ public class BookingService {
     private final AdminAuditService auditService;
     private final TicketCategoryRepository ticketCategoryRepository;
     private final PromoCodeService promoCodeService;
+    private final SeatHoldRepository seatHoldRepository;
 
     @Value("${booking.pending-timeout-minutes:10}")
     private int pendingTimeoutMinutes;
@@ -649,7 +651,8 @@ public class BookingService {
     }
 
     /**
-     * Cancel a booking after payment failure
+     * Cancel a pending booking after payment failure or customer cancellation,
+     * abandon any pending payment transactions, and immediately release all seat holds.
      *
      * @param bookingId Booking ID
      * @param reason Cancellation reason
@@ -657,25 +660,65 @@ public class BookingService {
      */
     @Transactional
     public Booking cancelBookingAfterPaymentFailure(UUID bookingId, String reason) {
-        log.info("Cancelling booking after payment failure: {}", bookingId);
+        log.info("Cancelling booking after payment failure/cancellation: {}", bookingId);
 
-        Booking booking = bookingRepository.findById(bookingId)
+        Booking booking = bookingRepository.findByIdWithDetails(bookingId)
                 .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
 
-        booking.setStatus(Booking.BookingStatus.CANCELLED);
-        booking.setCancelledAt(LocalDateTime.now());
-        booking.setCancellationReason(reason);
-
-        Booking cancelledBooking = bookingRepository.save(booking);
-        log.info("Booking cancelled due to: {}", reason);
-
-        // Log booking cancellation
-        if (cancelledBooking.getUser() != null) {
-            auditService.logAction(cancelledBooking.getUser().getId(), "BOOKING_CANCELLED_PAYMENT_FAILURE", "BOOKING", 
-                    cancelledBooking.getBookingId(), "Booking cancelled due to payment failure: " + reason);
+        if (booking.getStatus() == Booking.BookingStatus.CONFIRMED) {
+            throw new IllegalStateException("Cannot cancel an already confirmed booking via payment cancellation");
         }
 
-        return cancelledBooking;
+        boolean wasAlreadyCancelled = booking.getStatus() == Booking.BookingStatus.CANCELLED;
+        if (!wasAlreadyCancelled) {
+            booking.setStatus(Booking.BookingStatus.CANCELLED);
+            booking.setCancelledAt(LocalDateTime.now());
+            booking.setCancellationReason(reason);
+            booking = bookingRepository.save(booking);
+            log.info("Booking {} cancelled due to: {}", bookingId, reason);
+        }
+
+        // Abandon any PENDING payment transactions associated with this booking
+        List<Transaction> pendingTransactions = transactionRepository.findByBooking_BookingIdAndTypeAndStatus(
+                bookingId, Transaction.TransactionType.PAYMENT, Transaction.TransactionStatus.PENDING);
+        for (Transaction tx : pendingTransactions) {
+            tx.setStatus(Transaction.TransactionStatus.CANCELLED);
+            tx.setErrorMessage(reason);
+            transactionRepository.save(tx);
+            auditService.logAction(tx.getUserId(),
+                    "TRANSACTION_ABANDONED", "TRANSACTION", tx.getTransactionId(),
+                    "Abandoned pending transaction for booking " + bookingId + ": " + reason);
+            log.info("Abandoned PENDING transaction {} for booking {}", tx.getTransactionId(), bookingId);
+        }
+
+        // Immediately release temporary seat holds in seat_holds for this booking's seats and user
+        if (booking.getEventSchedule() != null) {
+            UUID scheduleId = booking.getEventSchedule().getScheduleId();
+            if (booking.getBookingSeats() != null && !booking.getBookingSeats().isEmpty()) {
+                List<String> venueSeatIds = booking.getBookingSeats().stream()
+                        .map(BookingSeat::getVenueSeatId)
+                        .filter(id -> id != null && !id.isBlank())
+                        .collect(Collectors.toList());
+                if (!venueSeatIds.isEmpty()) {
+                    int deletedBySeats = seatHoldRepository.deleteByVenueSeatIdsAndScheduleId(venueSeatIds, scheduleId);
+                    log.info("Released {} seat hold(s) by seat IDs for cancelled booking {}", deletedBySeats, bookingId);
+                }
+            }
+            if (booking.getUser() != null) {
+                int deletedByUser = seatHoldRepository.deleteByUserAndScheduleId(booking.getUser().getUserId(), scheduleId);
+                if (deletedByUser > 0) {
+                    log.info("Released {} remaining user seat hold(s) for cancelled booking {}", deletedByUser, bookingId);
+                }
+            }
+        }
+
+        // Log booking cancellation once
+        if (!wasAlreadyCancelled && booking.getUser() != null) {
+            auditService.logAction(booking.getUser().getId(), "BOOKING_CANCELLED_PAYMENT_FAILURE", "BOOKING",
+                    booking.getBookingId(), "Booking cancelled due to payment failure/cancellation: " + reason);
+        }
+
+        return booking;
     }
 
     /**

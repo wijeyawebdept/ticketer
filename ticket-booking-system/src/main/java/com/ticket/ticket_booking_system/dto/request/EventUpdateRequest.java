@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.UUID;
 import java.time.LocalDateTime;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.constraints.Positive;
 
 public class EventUpdateRequest {
@@ -22,6 +23,10 @@ public class EventUpdateRequest {
     private UUID categoryId;
     
     private LocalDateTime ticketCutoffTime;
+    private LocalDateTime scheduledPublishTime;
+
+    @JsonIgnore
+    private boolean scheduledPublishTimeProvided = false;
     
     // Ticket categories for updates
     private List<TicketCategoryRequest> ticketCategories;
@@ -98,5 +103,19 @@ public class EventUpdateRequest {
     
     public void setTicketCutoffTime(LocalDateTime ticketCutoffTime) {
         this.ticketCutoffTime = ticketCutoffTime;
+    }
+
+    public LocalDateTime getScheduledPublishTime() {
+        return scheduledPublishTime;
+    }
+
+    public void setScheduledPublishTime(LocalDateTime scheduledPublishTime) {
+        this.scheduledPublishTime = scheduledPublishTime;
+        this.scheduledPublishTimeProvided = true;
+    }
+
+    @JsonIgnore
+    public boolean isScheduledPublishTimeProvided() {
+        return scheduledPublishTimeProvided;
     }
 }

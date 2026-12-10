@@ -107,6 +107,32 @@ const EventDetails: React.FC = () => {
     };
   }, [event?.ticketCutoffTime]);
 
+  // Cancel any pending checkout, abandon its transaction, and return to checkout modal
+  const handleCancelPaymentRedirect = async () => {
+    const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
+    if (pendingBookingId) {
+      try {
+        await paymentService.cancelPayment(pendingBookingId);
+        localStorage.removeItem('ticketer_pending_booking_id');
+        localStorage.removeItem('mpgs_sessionId');
+      } catch {
+        // Kept in storage - released by the server-side sweep or the next visit
+      }
+    }
+    setIsRedirecting(false);
+  };
+
+  // Handle browser Back/Forward cache (bfcache) restoration after returning from payment gateway
+  useEffect(() => {
+    const handlePageShow = () => {
+      if (localStorage.getItem('ticketer_pending_booking_id')) {
+        handleCancelPaymentRedirect();
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
+
   // Leaving the page with a pending checkout means it was abandoned (e.g. the
   // gateway lightbox was dismissed and the user navigated away) - release the
   // seats instead of leaving them reserved until the server-side sweep.
@@ -114,10 +140,7 @@ const EventDetails: React.FC = () => {
     return () => {
       const abandonedBookingId = localStorage.getItem('ticketer_pending_booking_id');
       if (abandonedBookingId) {
-        paymentService
-          .cancelPayment(abandonedBookingId)
-          .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
-          .catch(() => {});
+        paymentService.cancelPaymentKeepAlive(abandonedBookingId);
       }
     };
   }, []);
@@ -575,7 +598,10 @@ const EventDetails: React.FC = () => {
 
       await paymentService.loadMPGSScript(sessionResponse.checkoutScriptUrl);
 
-      paymentService.startCheckout(sessionResponse);
+      paymentService.startCheckout(sessionResponse, {
+        onCancel: handleCancelPaymentRedirect,
+        onError: handleCancelPaymentRedirect,
+      });
 
     } catch (error: any) {
       const detail = error.response?.data?.details || error.response?.data?.message || error.message || 'Failed to initiate payment.';
@@ -689,16 +715,7 @@ const EventDetails: React.FC = () => {
               onClick={async () => {
                 // The gateway lightbox can be dismissed without hitting cancelUrl,
                 // so release the pending booking here before returning to checkout.
-                const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
-                if (pendingBookingId) {
-                  try {
-                    await paymentService.cancelPayment(pendingBookingId);
-                    localStorage.removeItem('ticketer_pending_booking_id');
-                  } catch {
-                    // Kept in storage - released by the server-side sweep or the next visit
-                  }
-                }
-                setIsRedirecting(false);
+                await handleCancelPaymentRedirect();
                 setCheckoutModalOpen(true);
               }}
             >

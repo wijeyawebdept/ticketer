@@ -148,6 +148,7 @@ export interface Event {
   createdAt: string;
   updatedAt: string | null;
   ticketCutoffTime?: string;
+  scheduledPublishTime?: string;
   imageUrl?: string;
   basePrice?: number; // Auto-computed from min ticket category price; no longer set by form
   ticketsAvailable: number;

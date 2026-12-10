@@ -169,6 +169,7 @@ public class EventServiceImpl implements EventService {
                 .createdByUserId(createdByUserId) // Track creator ID
                 .createdByType(createdByType) // Track creator type (USER/ADMIN/SUPER_ADMIN/ORGANIZER)
                 .ticketCutoffTime(request.getTicketCutoffTime())
+                .scheduledPublishTime(request.getScheduledPublishTime())
                 .build();
 
         Event savedEvent;
@@ -342,8 +343,12 @@ public class EventServiceImpl implements EventService {
                 
                 if (status == Event.EventStatus.PUBLISHED) {
                     event.setActive(1);
+                    event.setScheduledPublishTime(null);
                 } else {
                     event.setActive(0);
+                    if (status != Event.EventStatus.DRAFT) {
+                        event.setScheduledPublishTime(null);
+                    }
                     
                     // Deactivate deals for this event
                     List<TicketCategory> categories = ticketCategoryRepository.findByEventId(event.getEventId());
@@ -382,6 +387,18 @@ public class EventServiceImpl implements EventService {
 
         if (request.getTicketCutoffTime() != null) {
             event.setTicketCutoffTime(request.getTicketCutoffTime());
+        }
+
+        if (request.isScheduledPublishTimeProvided()) {
+            if (event.getStatus() == Event.EventStatus.DRAFT) {
+                event.setScheduledPublishTime(request.getScheduledPublishTime());
+            } else {
+                event.setScheduledPublishTime(null);
+            }
+        } else if (event.getStatus() == Event.EventStatus.DRAFT
+                && event.getScheduledPublishTime() != null
+                && !event.getScheduledPublishTime().isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Colombo")))) {
+            event.setScheduledPublishTime(null);
         }
 
         Event savedEvent = eventRepository.save(event);
@@ -571,8 +588,14 @@ public class EventServiceImpl implements EventService {
             // Only PUBLISHED events are considered active
             if (eventStatus == Event.EventStatus.PUBLISHED) {
                 event.setActive(1); // Active
+                event.setScheduledPublishTime(null);
             } else {
                 event.setActive(0); // Inactive for DRAFT, CANCELLED, COMPLETED
+                if (eventStatus != Event.EventStatus.DRAFT
+                        || (event.getScheduledPublishTime() != null
+                                && !event.getScheduledPublishTime().isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Colombo"))))) {
+                    event.setScheduledPublishTime(null);
+                }
                 
                 // Deactivate deals for this event
                 List<TicketCategory> categories = ticketCategoryRepository.findByEventId(event.getEventId());
@@ -824,6 +847,7 @@ public class EventServiceImpl implements EventService {
                 .ticketCategories(ticketCategoryResponses) // Added ticket categories
                 .hasDeal(hasDeal) // Derived from ticket categories
                 .ticketCutoffTime(cutoffTime) // Added cutoff time
+                .scheduledPublishTime(event.getScheduledPublishTime())
                 .schedules(scheduleResponses) // All schedules
                 .slug(event.getSlug()) // Include slug
                 .build();
@@ -943,6 +967,7 @@ public class EventServiceImpl implements EventService {
         
         event.setActive(1); // Activate event
         event.setStatus(Event.EventStatus.PUBLISHED); // Set status to PUBLISHED
+        event.setScheduledPublishTime(null);
         Event savedEvent = eventRepository.save(event);
         
         System.out.println("Event " + event.getName() + " activated (status=1, PUBLISHED)");
@@ -961,6 +986,10 @@ public class EventServiceImpl implements EventService {
         
         event.setActive(0); // Deactivate event (can be reactivated)
         event.setStatus(Event.EventStatus.DRAFT); // Set status to DRAFT
+        if (event.getScheduledPublishTime() != null
+                && !event.getScheduledPublishTime().isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Colombo")))) {
+            event.setScheduledPublishTime(null);
+        }
         Event savedEvent = eventRepository.save(event);
         
         System.out.println("Event " + event.getName() + " deactivated (status=0)");

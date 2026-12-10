@@ -52,6 +52,9 @@ public class PaymentVerificationResponse {
      */
     private BigDecimal amount;
 
+    private BigDecimal discountAmount;
+    private String discountInfo;
+
     /**
      * Payment method used
      */

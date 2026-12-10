@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Box,
@@ -34,81 +34,113 @@ const PaymentSuccess: React.FC = () => {
     (location.state as any)?.sessionId ||
     localStorage.getItem('mpgs_sessionId');
 
-  useEffect(() => {
-    const verifyPayment = async () => {
-      try {
-        const effectiveBookingId = bookingId || localStorage.getItem('ticketer_pending_booking_id');
-        let result;
+  const verifyPayment = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const effectiveBookingId = bookingId || localStorage.getItem('ticketer_pending_booking_id');
+      let result: PaymentVerificationResponse | undefined;
 
-        if (effectiveBookingId) {
-          result = await paymentService.verifyPaymentByBooking(effectiveBookingId, resultIndicator);
-          // Mobile browsers often reopen the gateway return URL (3DS app-switch,
-          // back-forward cache). If the first check is inconclusive, retry once
-          // before reporting failure.
-          if (!result.success && result.status === 'ERROR') {
-            await new Promise(resolve => setTimeout(resolve, 3000));
-            result = await paymentService.verifyPaymentByBooking(effectiveBookingId, resultIndicator);
-          }
-        } else if (sessionId) {
-          result = await paymentService.verifyPayment(sessionId);
-          localStorage.removeItem('mpgs_sessionId');
-        } else {
-          setError('No payment session found. Please check your bookings.');
-          setLoading(false);
-          return;
-        }
+      if (effectiveBookingId) {
+        const retryDelaysMs = [2000, 4000];
+        const maxAttempts = retryDelaysMs.length + 1;
 
-        setVerificationResult(result);
-        if (result.success) {
-          // Booking is confirmed - a pending-booking marker is no longer needed.
-          localStorage.removeItem('ticketer_pending_booking_id');
-          // Drop any leftover seat/ticket-selection state so the selection
-          // pages don't restore purchased seats or ticket quantities if the
-          // user navigates back.
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
           try {
-            Object.keys(sessionStorage)
-              .filter(
-                key =>
-                  key.startsWith('ticketer_active_selection_') ||
-                  key.startsWith('event_selection_') ||
-                  key === 'pendingSeatBooking'
-              )
-              .forEach(key => sessionStorage.removeItem(key));
-          } catch {
-            // sessionStorage unavailable - nothing to clean up
-          }
-        } else {
-          setError(result.message || 'Payment verification failed');
-          // Release seats only when the gateway explicitly declined the payment.
-          // An inconclusive ERROR may still settle as successful, so cancelling
-          // then would wrongly void a paid booking.
-          if (result.status === 'FAILED') {
-            const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
-            if (pendingBookingId) {
-              paymentService
-                .cancelPayment(pendingBookingId)
-                // Keep the marker on failure so a later visit retries the release
-                .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
-                .catch(() => {});
+            result = await paymentService.verifyPaymentByBooking(effectiveBookingId, resultIndicator);
+            // Mobile browsers often reopen the gateway return URL (3DS app-switch,
+            // back-forward cache). If the check is inconclusive (ERROR), retry before
+            // reporting failure.
+            if (!result.success && result.status === 'ERROR' && attempt < maxAttempts - 1) {
+              await new Promise(resolve => setTimeout(resolve, retryDelaysMs[attempt]));
+              continue;
             }
+            break;
+          } catch (attemptErr: any) {
+            const status = attemptErr?.response?.status;
+            const isTransient = !attemptErr?.response || status >= 500 || status === 429;
+            if (isTransient && attempt < maxAttempts - 1) {
+              await new Promise(resolve => setTimeout(resolve, retryDelaysMs[attempt]));
+              continue;
+            }
+            throw attemptErr;
           }
         }
-      } catch (err: any) {
-        setError('Failed to verify payment. Please try again or contact support.');
-      } finally {
+      } else if (sessionId) {
+        result = await paymentService.verifyPayment(sessionId);
+        localStorage.removeItem('mpgs_sessionId');
+      } else {
+        setError('No payment session found. Please check your bookings.');
         setLoading(false);
+        return;
       }
-    };
 
-    verifyPayment();
+      if (!result) {
+        setError('Failed to verify payment. Please try again or contact support.');
+        return;
+      }
+
+      setVerificationResult(result);
+      if (result.success) {
+        // Booking is confirmed - a pending-booking marker is no longer needed.
+        localStorage.removeItem('ticketer_pending_booking_id');
+        localStorage.removeItem('mpgs_sessionId');
+        // Drop any leftover seat/ticket-selection state so the selection
+        // pages don't restore purchased seats or ticket quantities if the
+        // user navigates back.
+        try {
+          Object.keys(sessionStorage)
+            .filter(
+              key =>
+                key.startsWith('ticketer_active_selection_') ||
+                key.startsWith('event_selection_') ||
+                key === 'pendingSeatBooking'
+            )
+            .forEach(key => sessionStorage.removeItem(key));
+        } catch {
+          // sessionStorage unavailable - nothing to clean up
+        }
+      } else {
+        setError(result.message || 'Payment verification failed');
+        // Release seats only when the gateway explicitly declined the payment.
+        // An inconclusive ERROR may still settle as successful, so cancelling
+        // then would wrongly void a paid booking.
+        if (result.status === 'FAILED') {
+          const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
+          if (pendingBookingId) {
+            paymentService
+              .cancelPayment(pendingBookingId)
+              // Keep the marker on failure so a later visit retries the release
+              .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
+              .catch(() => {});
+          }
+        }
+      }
+    } catch (err: any) {
+      const serverMessage = err?.response?.data?.message;
+      setError(
+        typeof serverMessage === 'string' && serverMessage.trim()
+          ? serverMessage
+          : 'Failed to verify payment. Please try again or contact support.'
+      );
+    } finally {
+      setLoading(false);
+    }
   }, [bookingId, resultIndicator, sessionId]);
 
+  useEffect(() => {
+    verifyPayment();
+  }, [verifyPayment]);
+
   // Verification response carries no QR data, so pull the confirmed booking to
-  // get the per-ticket QR codes for the receipt.
+  // get the per-ticket QR codes for the receipt (only when authenticated so we
+  // never trigger a 401 redirect away from a mobile receipt confirmed via resultIndicator).
   const confirmedBookingId = verificationResult?.bookingId || bookingId;
 
   useEffect(() => {
     if (!verificationResult?.success || !confirmedBookingId) return;
+    const hasAuthToken = Boolean(localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token'));
+    if (!hasAuthToken) return;
     let cancelled = false;
 
     const loadReceiptBooking = async () => {
@@ -468,11 +500,24 @@ const PaymentSuccess: React.FC = () => {
                 <Alert severity="warning" sx={{ mb: 3 }}>
                   {error || 'Payment verification failed. Please check your booking status.'}
                 </Alert>
-                <Box sx={{ display: 'flex', gap: 2, justifyContent: 'center', mt: 3 }}>
+                <Box sx={{ display: 'flex', gap: 2, justifyContent: 'center', flexWrap: 'wrap', mt: 3 }}>
+                  <Button
+                    variant="contained"
+                    onClick={verifyPayment}
+                    size="large"
+                    sx={{ bgcolor: '#ff1955', '&:hover': { bgcolor: '#e0154b' } }}
+                  >
+                    Retry Verification
+                  </Button>
                   <Button variant="contained" color="primary" onClick={handleViewBookings} size="large">
                     Check Booking Status
                   </Button>
-                  <Button variant="outlined" onClick={handleGoHome} size="large">
+                  <Button
+                    variant="outlined"
+                    onClick={handleGoHome}
+                    size="large"
+                    sx={{ color: '#ffffff', borderColor: 'rgba(255,255,255,0.4)', '&:hover': { borderColor: '#ffffff' } }}
+                  >
                     Back to Home
                   </Button>
                 </Box>

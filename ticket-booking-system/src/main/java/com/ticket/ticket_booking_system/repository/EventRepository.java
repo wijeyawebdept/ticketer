@@ -1,6 +1,7 @@
 package com.ticket.ticket_booking_system.repository;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.UUID;
@@ -109,4 +110,8 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
                      "AND (es.scheduleDate > :currentDate OR (es.scheduleDate = :currentDate AND es.endTime >= :currentTime)))")
        List<Event> findExpiredEvents(@Param("currentDate") LocalDate currentDate,
                      @Param("currentTime") LocalTime currentTime);
+
+       @Query("SELECT e FROM Event e WHERE e.status = 'DRAFT' AND e.isDeleted = false " +
+                     "AND e.scheduledPublishTime IS NOT NULL AND e.scheduledPublishTime <= :currentDateTime")
+       List<Event> findEventsDueForPublishing(@Param("currentDateTime") LocalDateTime currentDateTime);
 }

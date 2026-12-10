@@ -75,6 +75,7 @@ public class SecurityConfig {
                         .permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.GET,
+                                "/api/payments/verify-by-booking",
                                 "/api/venues/**",
                                 "/api/venue-seats/layout/**",
                                 "/api/venue-seats/availability/**",

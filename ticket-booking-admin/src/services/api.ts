@@ -128,9 +128,11 @@ axiosInstance.interceptors.response.use(
 
     const currentPath = window.location.pathname;
     const isLoginPage = currentPath.startsWith('/login') || currentPath.startsWith('/admin/login');
+    const isPaymentVerifyEndpoint = requestUrl.includes('/api/payments/verify-by-booking');
 
-    // If token is expired during an authenticated API call (and NOT during a login attempt), redirect
-    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint && !isLoginPage) {
+    // If token is expired during an authenticated API call (and NOT during a login attempt
+    // or payment return verification), redirect to login
+    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint && !isLoginPage && !isPaymentVerifyEndpoint) {
       // Clear from both storage types
       localStorage.removeItem('auth_token');
       localStorage.removeItem('user');

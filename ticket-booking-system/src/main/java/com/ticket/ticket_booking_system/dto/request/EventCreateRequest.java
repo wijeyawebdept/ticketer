@@ -30,6 +30,8 @@ public class EventCreateRequest {
 
     private LocalDateTime ticketCutoffTime;
 
+    private LocalDateTime scheduledPublishTime;
+
     // Ticket categories for multiple pricing options
     private List<TicketCategoryRequest> ticketCategories;
 
@@ -108,5 +110,13 @@ public class EventCreateRequest {
 
     public void setTicketCutoffTime(LocalDateTime ticketCutoffTime) {
         this.ticketCutoffTime = ticketCutoffTime;
+    }
+
+    public LocalDateTime getScheduledPublishTime() {
+        return scheduledPublishTime;
+    }
+
+    public void setScheduledPublishTime(LocalDateTime scheduledPublishTime) {
+        this.scheduledPublishTime = scheduledPublishTime;
     }
 }

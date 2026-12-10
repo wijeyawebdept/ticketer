@@ -120,6 +120,8 @@ const SeatSelectionPage: React.FC = () => {
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [redirectSummary, setRedirectSummary] = useState<{ seats: string[]; areas: string[]; total: number } | null>(null);
   const [pendingPaymentResolved, setPendingPaymentResolved] = useState(false);
+  const [seatMapRefreshKey, setSeatMapRefreshKey] = useState(0);
+  const isCancellingPendingRef = React.useRef(false);
   const isRestoredRef = React.useRef(false);
 
   const getOrCreateGuestId = (): string => {
@@ -218,6 +220,28 @@ const SeatSelectionPage: React.FC = () => {
     }
   }, [eventScheduleId, fetchEventDetails]);
 
+  // Cancel any pending booking, abandon its transaction, release its seats,
+  // and refresh the seat map so released seats show as AVAILABLE immediately.
+  const handleCancelRedirect = useCallback(async () => {
+    if (isCancellingPendingRef.current) return;
+    const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
+    if (pendingBookingId) {
+      isCancellingPendingRef.current = true;
+      try {
+        await paymentService.cancelPayment(pendingBookingId);
+        localStorage.removeItem('ticketer_pending_booking_id');
+        localStorage.removeItem('mpgs_sessionId');
+      } catch {
+        // Kept in storage - released by the server-side sweep or the next visit
+      } finally {
+        isCancellingPendingRef.current = false;
+      }
+    }
+    setRedirectSummary(null);
+    setIsRedirecting(false);
+    setSeatMapRefreshKey(prev => prev + 1);
+  }, []);
+
   // If the user is back on the seat map after abandoning/cancelling a checkout
   // (browser back, closed gateway tab, "Cancel & Return"), release the pending
   // booking's seats immediately instead of waiting for the server-side sweep.
@@ -229,11 +253,26 @@ const SeatSelectionPage: React.FC = () => {
     }
     paymentService
       .cancelPayment(pendingBookingId)
-      .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
+      .then(() => {
+        localStorage.removeItem('ticketer_pending_booking_id');
+        localStorage.removeItem('mpgs_sessionId');
+      })
       // Keep the marker on failure so the next visit retries the release
       .catch(() => {})
       .finally(() => setPendingPaymentResolved(true));
   }, []);
+
+  // Handle browser Back/Forward cache (bfcache) restoration after navigating back
+  // from an external payment gateway page, where mount effects do not re-run.
+  useEffect(() => {
+    const handlePageShow = () => {
+      if (localStorage.getItem('ticketer_pending_booking_id')) {
+        handleCancelRedirect();
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, [handleCancelRedirect]);
 
   // Leaving the page with a pending checkout means it was abandoned (e.g. the
   // gateway lightbox was dismissed and the user navigated away) - release the
@@ -242,30 +281,10 @@ const SeatSelectionPage: React.FC = () => {
     return () => {
       const abandonedBookingId = localStorage.getItem('ticketer_pending_booking_id');
       if (abandonedBookingId) {
-        paymentService
-          .cancelPayment(abandonedBookingId)
-          .then(() => localStorage.removeItem('ticketer_pending_booking_id'))
-          .catch(() => {});
+        paymentService.cancelPaymentKeepAlive(abandonedBookingId);
       }
     };
   }, []);
-
-  // "Cancel & Return" from the gateway screen: the desktop lightbox can be
-  // dismissed without ever hitting the gateway's cancelUrl, so release the
-  // pending booking's seats here before dropping back to the seat map.
-  const handleCancelRedirect = async () => {
-    const pendingBookingId = localStorage.getItem('ticketer_pending_booking_id');
-    if (pendingBookingId) {
-      try {
-        await paymentService.cancelPayment(pendingBookingId);
-        localStorage.removeItem('ticketer_pending_booking_id');
-      } catch {
-        // Kept in storage - released by the server-side sweep or the next visit
-      }
-    }
-    setRedirectSummary(null);
-    setIsRedirecting(false);
-  };
 
   useEffect(() => {
     const hasSharedAreaTickets = sharedAreaSelections.reduce((sum, s) => sum + s.ticketCount, 0) > 0;
@@ -813,7 +832,10 @@ const SeatSelectionPage: React.FC = () => {
         sessionStorage.removeItem(`ticketer_active_selection_${eventScheduleId}`);
       }
       sessionStorage.removeItem('ticketer_checkout_customer_info');
-      paymentService.startCheckout(sessionResponse);
+      paymentService.startCheckout(sessionResponse, {
+        onCancel: handleCancelRedirect,
+        onError: handleCancelRedirect,
+      });
 
     } catch (error: any) {
       const detail = error.response?.data?.details || error.response?.data?.message || error.message || 'Failed to initiate payment. Please try again.';
@@ -1091,6 +1113,7 @@ const SeatSelectionPage: React.FC = () => {
       <div className="seat-map-section" ref={seatMapRef}>
         {pendingPaymentResolved ? (
           <VenueSeatMap
+            key={seatMapRefreshKey}
             venueId={venueId}
             eventScheduleId={eventScheduleId!}
             onSeatSelect={handleSeatSelect}

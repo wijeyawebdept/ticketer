@@ -131,9 +131,44 @@ async initiatePayment(request: InitiatePaymentRequest): Promise<MPGSSessionRespo
     return response.data;
   }
 
+  /**
+   * Fire-and-forget cancel that survives page unload / SPA navigation via fetch keepalive.
+   */
+  cancelPaymentKeepAlive(bookingId: string): void {
+    try {
+      const token = localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token');
+      if (!token) return;
+      const baseUrl = process.env.REACT_APP_API_URL ?? '';
+      fetch(`${baseUrl}/api/payments/cancel?bookingId=${encodeURIComponent(bookingId)}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        keepalive: true,
+      })
+        .then((res) => {
+          if (res.ok) {
+            localStorage.removeItem('ticketer_pending_booking_id');
+            localStorage.removeItem('mpgs_sessionId');
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore; server-side sweep or next page load will retry
+    }
+  }
+
   loadMPGSScript(scriptUrl: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      if (document.getElementById('mpgs-checkout-script')) {
+      const existingScript = document.getElementById('mpgs-checkout-script');
+      if (existingScript) {
+        if (!existingScript.getAttribute('data-cancel')) {
+          existingScript.setAttribute('data-cancel', 'mpgsCancelCallback');
+        }
+        if (!existingScript.getAttribute('data-error')) {
+          existingScript.setAttribute('data-error', 'mpgsErrorCallback');
+        }
         resolve();
         return;
       }
@@ -142,6 +177,8 @@ async initiatePayment(request: InitiatePaymentRequest): Promise<MPGSSessionRespo
       script.id = 'mpgs-checkout-script';
       script.src = scriptUrl;
       script.async = true;
+      script.setAttribute('data-cancel', 'mpgsCancelCallback');
+      script.setAttribute('data-error', 'mpgsErrorCallback');
       script.onload = () => resolve();
       script.onerror = () => reject(new Error('Failed to load MPGS script'));
       document.head.appendChild(script);
@@ -153,10 +190,37 @@ async initiatePayment(request: InitiatePaymentRequest): Promise<MPGSSessionRespo
    * For MPGS v67+, only session.id is passed to configure().
    * All order details are sent during session creation on the backend.
    */
-  startCheckout(session: MPGSSessionResponse) {
+  startCheckout(
+    session: MPGSSessionResponse,
+    callbacks?: { onCancel?: () => void; onError?: (error?: any) => void }
+  ) {
     if (!(window as any).Checkout) {
       return;
     }
+
+    (window as any).mpgsCancelCallback = () => {
+      if (callbacks?.onCancel) {
+        callbacks.onCancel();
+      } else {
+        const pendingId = localStorage.getItem('ticketer_pending_booking_id');
+        if (pendingId) {
+          this.cancelPayment(pendingId)
+            .then(() => {
+              localStorage.removeItem('ticketer_pending_booking_id');
+              localStorage.removeItem('mpgs_sessionId');
+            })
+            .catch(() => {});
+        }
+      }
+    };
+
+    (window as any).mpgsErrorCallback = (error: any) => {
+      if (callbacks?.onError) {
+        callbacks.onError(error);
+      } else if (callbacks?.onCancel) {
+        callbacks.onCancel();
+      }
+    };
     
     (window as any).Checkout.configure({
       session: { id: session.sessionId }

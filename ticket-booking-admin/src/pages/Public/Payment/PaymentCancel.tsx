@@ -16,6 +16,7 @@ const PaymentCancel: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelFailed, setCancelFailed] = useState(false);
   const bookingId = searchParams.get('bookingId');
 
   useEffect(() => {
@@ -25,6 +26,7 @@ const PaymentCancel: React.FC = () => {
       const pendingBookingId = bookingId || localStorage.getItem('ticketer_pending_booking_id');
       if (pendingBookingId) {
         setIsCancelling(true);
+        setCancelFailed(false);
         try {
           await paymentService.cancelPayment(pendingBookingId);
           // Only clear the marker once the release actually succeeded, so a
@@ -34,6 +36,7 @@ const PaymentCancel: React.FC = () => {
           console.log(`Booking ${pendingBookingId} cancelled successfully.`);
         } catch (error) {
           console.error("Failed to cancel booking on the backend", error);
+          setCancelFailed(true);
         } finally {
           setIsCancelling(false);
         }
@@ -87,10 +90,16 @@ const PaymentCancel: React.FC = () => {
                 Releasing your reserved seats...
               </Typography>
             </Box>
+          ) : cancelFailed ? (
+            <Alert severity="warning" sx={{ mb: 3, textAlign: 'left' }}>
+              <Typography variant="body2">
+                We could not immediately confirm seat release. Returning to the seat map will automatically retry releasing your seats.
+              </Typography>
+            </Alert>
           ) : (
             <Alert severity="info" sx={{ mb: 3, textAlign: 'left' }}>
               <Typography variant="body2">
-                <strong>Note:</strong> Your selected seats have been released.
+                <strong>Note:</strong> Your selected seats have been released and the pending transaction has been cancelled.
                 If you wish to complete your booking, please try again.
               </Typography>
             </Alert>

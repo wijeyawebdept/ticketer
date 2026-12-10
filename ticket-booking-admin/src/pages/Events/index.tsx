@@ -19,7 +19,8 @@ import {
   TextField,
   InputAdornment,
   Snackbar,
-  Alert as MuiAlert
+  Alert as MuiAlert,
+  Tooltip
 } from '@mui/material';
 import { 
   Add as AddIcon, 
@@ -328,16 +329,42 @@ const Events: React.FC = () => {
       field: 'status',
       headerName: 'Event Status',
       flex: 1,
-      minWidth: 130,
-      renderCell: (params: GridRenderCellParams) => (
-        <Chip 
-          label={params.value} 
-          color={getStatusChipColor(params.value as EventStatus)} 
-          variant="outlined" 
-          size="small" 
-          sx={{ fontWeight: 500 }}
-        />
-      )
+      minWidth: 160,
+      renderCell: (params: GridRenderCellParams) => {
+        const scheduledTime = params.row.scheduledPublishTime;
+        const isScheduledDraft = params.value === EventStatus.DRAFT && Boolean(scheduledTime);
+        const formattedSchedule = isScheduledDraft
+          ? new Date(scheduledTime).toLocaleString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : null;
+
+        return (
+          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', py: 0.5 }}>
+            <Tooltip
+              title={isScheduledDraft ? `Scheduled to auto-publish on ${new Date(scheduledTime).toLocaleString()}` : ''}
+              disableHoverListener={!isScheduledDraft}
+            >
+              <Chip
+                icon={isScheduledDraft ? <ScheduleIcon sx={{ fontSize: '14px !important' }} /> : undefined}
+                label={params.value}
+                color={getStatusChipColor(params.value as EventStatus)}
+                variant="outlined"
+                size="small"
+                sx={{ fontWeight: 500 }}
+              />
+            </Tooltip>
+            {formattedSchedule && (
+              <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem', lineHeight: 1.2, mt: 0.25 }}>
+                Auto: {formattedSchedule}
+              </Typography>
+            )}
+          </Box>
+        );
+      }
     },
     {
       field: 'active',

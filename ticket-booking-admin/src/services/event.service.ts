@@ -8,6 +8,8 @@ interface EventCreateRequest {
   venueId: string;
   totalCapacity: number;
   imageUrl?: string;
+  ticketCutoffTime?: string | null;
+  scheduledPublishTime?: string | null;
   ticketCategories?: TicketCategory[]; // Added ticket categories
   schedules?: any[]; // Added schedules
 }
@@ -21,6 +23,8 @@ interface EventUpdateRequest {
   totalCapacity?: number;
   status?: string;
   imageUrl?: string;
+  ticketCutoffTime?: string | null;
+  scheduledPublishTime?: string | null;
 }
 
 class EventService {

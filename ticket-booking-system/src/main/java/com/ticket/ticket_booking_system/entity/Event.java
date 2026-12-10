@@ -85,6 +85,9 @@ public class Event {
     @Column(name = "ticket_cutoff_time")
     private LocalDateTime ticketCutoffTime;
 
+    @Column(name = "scheduled_publish_time")
+    private LocalDateTime scheduledPublishTime;
+
     @Column(name = "image_url", length = 500)
     private String imageUrl;
 

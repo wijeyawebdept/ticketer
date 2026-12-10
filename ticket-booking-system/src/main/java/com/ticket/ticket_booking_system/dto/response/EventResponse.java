@@ -23,6 +23,7 @@ public class EventResponse {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private LocalDateTime ticketCutoffTime;
+    private LocalDateTime scheduledPublishTime;
     private String createdByType; // "ADMIN", "SUPER_ADMIN", "ORGANIZER", etc.
     private String slug;
 
@@ -164,6 +165,14 @@ public class EventResponse {
         this.ticketCutoffTime = ticketCutoffTime;
     }
 
+    public LocalDateTime getScheduledPublishTime() {
+        return scheduledPublishTime;
+    }
+
+    public void setScheduledPublishTime(LocalDateTime scheduledPublishTime) {
+        this.scheduledPublishTime = scheduledPublishTime;
+    }
+
     public String getCreatedByType() {
         return createdByType;
     }
@@ -297,6 +306,11 @@ public class EventResponse {
 
         public Builder ticketCutoffTime(LocalDateTime ticketCutoffTime) {
             eventResponse.setTicketCutoffTime(ticketCutoffTime);
+            return this;
+        }
+
+        public Builder scheduledPublishTime(LocalDateTime scheduledPublishTime) {
+            eventResponse.setScheduledPublishTime(scheduledPublishTime);
             return this;
         }
 

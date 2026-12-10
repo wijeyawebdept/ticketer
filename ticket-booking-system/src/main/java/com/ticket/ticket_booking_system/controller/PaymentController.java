@@ -1,11 +1,14 @@
 package com.ticket.ticket_booking_system.controller;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.UUID;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -99,7 +102,7 @@ public class PaymentController {
 
             // cleanup so you don't keep PENDING junk
             if (booking != null) {
-                bookingService.cancelBooking(booking.getBookingId().toString());
+                bookingService.cancelBookingAfterPaymentFailure(booking.getBookingId(), "MPGS rejected checkout session creation");
             }
 
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(java.util.Map.of(
@@ -111,7 +114,7 @@ public class PaymentController {
 
             // cleanup so you don't keep PENDING junk
             if (booking != null) {
-                bookingService.cancelBooking(booking.getBookingId().toString());
+                bookingService.cancelBookingAfterPaymentFailure(booking.getBookingId(), "Payment initiation failed: " + e.getMessage());
             }
 
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(java.util.Map.of(
@@ -264,17 +267,21 @@ public class PaymentController {
      * Verify payment using the booking ID that MPGS echoes back in the returnUrl
      * redirect.
      * Uses the successIndicator/resultIndicator comparison — the official MPGS
-     * Hosted Checkout
-     * verification approach, requires no additional MPGS API call.
+     * Hosted Checkout verification approach, requires no additional MPGS API call.
+     *
+     * Mobile browsers (e.g. WhatsApp in-app browser -> Safari, or 3DS app-switch)
+     * can lose localStorage JWT on redirect. When unauthenticated, access is still
+     * allowed ONLY if the caller supplies the exact secret resultIndicator issued
+     * by MPGS for this booking (verified in constant time against storedSuccessIndicator).
      */
     @GetMapping("/verify-by-booking")
-    @PreAuthorize("hasAnyRole('USER', 'ADMIN', 'SUPER_ADMIN')")
     public ResponseEntity<PaymentVerificationResponse> verifyPaymentByBooking(
             @RequestParam UUID bookingId,
             @RequestParam(required = false) String resultIndicator,
             Authentication authentication) {
 
-        log.info("Verifying payment by bookingId: {}, resultIndicator: {}", bookingId, resultIndicator);
+        log.info("Verifying payment by bookingId: {}, resultIndicator present: {}, authenticated: {}",
+                bookingId, resultIndicator != null && !resultIndicator.isBlank(), isAuthenticatedUser(authentication));
 
         try {
             Booking booking;
@@ -288,36 +295,52 @@ public class PaymentController {
                         .build());
             }
 
-            UUID userId = extractUserIdFromAuth(authentication);
-            UUID bookingUserId = (booking.getUser() != null) ? booking.getUser().getUserId() : null;
-            if (bookingUserId != null && !bookingUserId.equals(userId) && !authentication.getAuthorities().stream()
-                    .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_SUPER_ADMIN"))) {
-                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(PaymentVerificationResponse.builder()
-                        .success(false)
-                        .status("FORBIDDEN")
-                        .message("Not authorized to view this payment")
-                        .build());
-            }
-
-            // Idempotency: already confirmed (e.g. page refresh)
-            if (booking.getStatus() == Booking.BookingStatus.CONFIRMED) {
-                log.info("Booking {} already confirmed, returning cached success", bookingId);
-                return ResponseEntity.ok(PaymentVerificationResponse.builder()
-                        .success(true)
-                        .status("SUCCESS")
-                        .bookingId(booking.getBookingId())
-                        .bookingReference(booking.getBookingReference())
-                        .amount(booking.getTotalAmount())
-                        .message("Payment successful! Your booking is confirmed.")
-                        .build());
-            }
-
-            // Look up the PENDING transaction to retrieve stored successIndicator
+            // Look up the PAYMENT transaction to retrieve stored successIndicator
             Transaction transaction = transactionService.getTransactionsByBookingId(bookingId)
                     .stream()
                     .filter(t -> t.getType() == Transaction.TransactionType.PAYMENT)
                     .findFirst()
                     .orElse(null);
+
+            String storedSuccessIndicator = extractStoredSuccessIndicator(transaction);
+            boolean indicatorMatches = isConstantTimeMatch(resultIndicator, storedSuccessIndicator);
+
+            boolean authenticated = isAuthenticatedUser(authentication);
+            if (authenticated) {
+                UUID userId = extractUserIdFromAuth(authentication);
+                UUID bookingUserId = (booking.getUser() != null) ? booking.getUser().getUserId() : null;
+                boolean isAdmin = authentication.getAuthorities().stream()
+                        .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_SUPER_ADMIN"));
+                if (bookingUserId != null && !bookingUserId.equals(userId) && !isAdmin) {
+                    return ResponseEntity.status(HttpStatus.FORBIDDEN).body(PaymentVerificationResponse.builder()
+                            .success(false)
+                            .status("FORBIDDEN")
+                            .message("Not authorized to view this payment")
+                            .build());
+                }
+            } else {
+                // Unauthenticated mobile return: require exact cryptographic match with MPGS successIndicator.
+                if (resultIndicator == null || resultIndicator.isBlank()) {
+                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(PaymentVerificationResponse.builder()
+                            .success(false)
+                            .status("UNAUTHORIZED")
+                            .message("Your session expired during payment. Please sign in to check your booking status.")
+                            .build());
+                }
+                if (!indicatorMatches) {
+                    return ResponseEntity.status(HttpStatus.FORBIDDEN).body(PaymentVerificationResponse.builder()
+                            .success(false)
+                            .status("FORBIDDEN")
+                            .message("Could not authorize payment verification. Please sign in and check your bookings.")
+                            .build());
+                }
+            }
+
+            // Idempotency: already confirmed (e.g. page refresh or webhook confirmed first)
+            if (booking.getStatus() == Booking.BookingStatus.CONFIRMED) {
+                log.info("Booking {} already confirmed, returning cached success receipt", bookingId);
+                return ResponseEntity.ok(buildSuccessReceiptResponse(booking, transaction));
+            }
 
             if (transaction == null) {
                 return ResponseEntity.ok(PaymentVerificationResponse.builder()
@@ -327,32 +350,15 @@ public class PaymentController {
                         .build());
             }
 
-            // Extract successIndicator stored during session creation
-            boolean isSuccess = false;
-            String storedSuccessIndicator = null;
-            try {
-                String gatewayResponse = transaction.getPaymentGatewayResponse();
-                if (gatewayResponse != null) {
-                    com.fasterxml.jackson.databind.JsonNode node = new com.fasterxml.jackson.databind.ObjectMapper()
-                            .readTree(gatewayResponse);
-                    if (node.has("successIndicator")) {
-                        storedSuccessIndicator = node.get("successIndicator").asText();
-                    }
-                }
-            } catch (Exception parseEx) {
-                log.warn("Could not parse stored gateway response: {}", parseEx.getMessage());
-            }
-
+            boolean isSuccess;
             if (resultIndicator != null && storedSuccessIndicator != null) {
-                // Official MPGS approach: compare resultIndicator from redirect URL vs stored
-                // successIndicator
-                isSuccess = resultIndicator.equals(storedSuccessIndicator);
-                log.info("MPGS indicator comparison: result={}, stored={}, match={}",
-                        resultIndicator, storedSuccessIndicator, isSuccess);
+                // Official MPGS approach: compare resultIndicator from redirect URL vs stored successIndicator
+                isSuccess = indicatorMatches;
+                log.info("MPGS indicator comparison for booking {}: match={}", bookingId, isSuccess);
             } else {
-                // Fallback: query the MPGS order API directly
-                log.warn("Falling back to MPGS order API (resultIndicator={}, storedSuccessIndicator={})",
-                        resultIndicator, storedSuccessIndicator);
+                // Fallback (authenticated callers only): query the MPGS order API directly
+                log.warn("Falling back to MPGS order API (resultIndicatorPresent={}, storedSuccessIndicatorPresent={})",
+                        resultIndicator != null, storedSuccessIndicator != null);
                 MPGSPaymentResult fallbackResult = mpgsPaymentService.verifyPaymentByOrder(bookingId.toString());
                 isSuccess = fallbackResult.isSuccess();
                 log.info("MPGS order API fallback result: success={}", isSuccess);
@@ -390,46 +396,6 @@ public class PaymentController {
                     }
                 }
 
-                // Build receipt details from the fully-loaded confirmedBooking
-                String eventName = confirmedBooking.getEvent() != null ? confirmedBooking.getEvent().getName() : "N/A";
-                String eventDate = "N/A";
-                String eventTime = "N/A";
-                if (confirmedBooking.getEventSchedule() != null) {
-                    if (confirmedBooking.getEventSchedule().getScheduleDate() != null)
-                        eventDate = confirmedBooking.getEventSchedule().getScheduleDate()
-                                .format(java.time.format.DateTimeFormatter.ofPattern("dd MMMM yyyy"));
-                    if (confirmedBooking.getEventSchedule().getStartTime() != null)
-                        eventTime = confirmedBooking.getEventSchedule().getStartTime()
-                                .format(java.time.format.DateTimeFormatter.ofPattern("hh:mm a"));
-                }
-                String venueName = "N/A";
-                if (confirmedBooking.getEvent() != null) {
-                    venueName = confirmedBooking.getEvent().getVenueName() != null
-                            ? confirmedBooking.getEvent().getVenueName()
-                            : (confirmedBooking.getEvent().getVenue() != null
-                                    ? confirmedBooking.getEvent().getVenue().getName()
-                                    : "N/A");
-                }
-                String seatDetails = confirmedBooking.getBookingSeats().stream()
-                        .sorted((a, b) -> {
-                            if (Boolean.TRUE.equals(a.getIsSharedAreaTicket())
-                                    && !Boolean.TRUE.equals(b.getIsSharedAreaTicket()))
-                                return 1;
-                            if (!Boolean.TRUE.equals(a.getIsSharedAreaTicket())
-                                    && Boolean.TRUE.equals(b.getIsSharedAreaTicket()))
-                                return -1;
-                            return 0;
-                        })
-                        .map(bs -> {
-                            if (Boolean.TRUE.equals(bs.getIsSharedAreaTicket()))
-                                return "Shared Area #" + bs.getSharedAreaNumber() + " - " + bs.getTicketCode();
-                            String seatLabel = bs.getVenueSeatId() != null ? bs.getVenueSeatId() : "Seat";
-                            return seatLabel + " - " + bs.getTicketCode();
-                        })
-                        .collect(java.util.stream.Collectors.joining("\n"));
-                String paymentDate = java.time.LocalDateTime.now()
-                        .format(java.time.format.DateTimeFormatter.ofPattern("dd MMMM yyyy, hh:mm a"));
-
                 String customerEmail = confirmedBooking.getCustomerEmail() != null
                         ? confirmedBooking.getCustomerEmail()
                         : (confirmedBooking.getUser() != null ? confirmedBooking.getUser().getEmail() : null);
@@ -450,39 +416,30 @@ public class PaymentController {
                     log.warn("Non-fatal email notification error in verify-by-booking: {}", emailEx.getMessage());
                 }
 
-                return ResponseEntity.ok(PaymentVerificationResponse.builder()
-                        .success(true)
-                        .status("SUCCESS")
-                        .transactionId(transaction.getTransactionId().toString())
-                        .bookingId(confirmedBooking.getBookingId())
-                        .bookingReference(confirmedBooking.getBookingReference())
-                        .amount(confirmedBooking.getTotalAmount())
-                        .message("Payment successful! Your booking is confirmed.")
-                        .eventName(eventName)
-                        .eventDate(eventDate)
-                        .eventTime(eventTime)
-                        .venueName(venueName)
-                        .ticketCount(confirmedBooking.getBookingSeats().size())
-                        .seatDetails(seatDetails)
-                        .paymentDate(paymentDate)
-                        .build());
+                return ResponseEntity.ok(buildSuccessReceiptResponse(confirmedBooking, transaction));
             } else {
                 bookingService.cancelBookingAfterPaymentFailure(
                         bookingId,
                         "Payment indicators did not match");
 
                 try {
-                    seatService.releaseSeatHolds(booking.getUser().getUserId());
+                    if (booking.getUser() != null) {
+                        seatService.releaseSeatHolds(booking.getUser().getUserId());
+                    }
                 } catch (Exception e) {
                     log.warn("Error releasing seat holds: {}", e.getMessage());
                 }
 
-                String customerEmail = booking.getUser().getEmail();
-                emailService.sendPaymentFailureEmail(
-                        customerEmail,
-                        booking.getEvent().getName(),
-                        booking.getTotalAmount(),
-                        "Payment verification failed");
+                String customerEmail = booking.getCustomerEmail() != null
+                        ? booking.getCustomerEmail()
+                        : (booking.getUser() != null ? booking.getUser().getEmail() : null);
+                if (customerEmail != null && booking.getEvent() != null) {
+                    emailService.sendPaymentFailureEmail(
+                            customerEmail,
+                            booking.getEvent().getName(),
+                            booking.getTotalAmount(),
+                            "Payment verification failed");
+                }
 
                 return ResponseEntity.ok(PaymentVerificationResponse.builder()
                         .success(false)
@@ -496,18 +453,20 @@ public class PaymentController {
 
             // The payment may actually have gone through (e.g. the browser hit the return
             // URL twice and a concurrent verification/webhook already confirmed the
-            // booking). Report success instead of a false failure.
+            // booking). Report success instead of a false failure (only if authorized).
             try {
                 Booking latest = bookingService.getBookingByIdWithDetails(bookingId);
                 if (latest.getStatus() == Booking.BookingStatus.CONFIRMED) {
-                    return ResponseEntity.ok(PaymentVerificationResponse.builder()
-                            .success(true)
-                            .status("SUCCESS")
-                            .bookingId(latest.getBookingId())
-                            .bookingReference(latest.getBookingReference())
-                            .amount(latest.getTotalAmount())
-                            .message("Payment successful! Your booking is confirmed.")
-                            .build());
+                    Transaction latestTx = transactionService.getTransactionsByBookingId(bookingId)
+                            .stream()
+                            .filter(t -> t.getType() == Transaction.TransactionType.PAYMENT)
+                            .findFirst()
+                            .orElse(null);
+                    boolean authorizedFallback = isAuthenticatedUser(authentication)
+                            || isConstantTimeMatch(resultIndicator, extractStoredSuccessIndicator(latestTx));
+                    if (authorizedFallback) {
+                        return ResponseEntity.ok(buildSuccessReceiptResponse(latest, latestTx));
+                    }
                 }
             } catch (Exception ignored) {
                 // fall through to the generic response below
@@ -519,6 +478,97 @@ public class PaymentController {
                     .message("We could not confirm your payment yet. Please check your bookings or try again in a moment.")
                     .build());
         }
+    }
+
+    private boolean isAuthenticatedUser(Authentication authentication) {
+        return authentication != null
+                && authentication.isAuthenticated()
+                && !(authentication instanceof AnonymousAuthenticationToken);
+    }
+
+    private String extractStoredSuccessIndicator(Transaction transaction) {
+        if (transaction == null || transaction.getPaymentGatewayResponse() == null) {
+            return null;
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode node = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(transaction.getPaymentGatewayResponse());
+            if (node.has("successIndicator") && !node.get("successIndicator").isNull()) {
+                return node.get("successIndicator").asText();
+            }
+        } catch (Exception parseEx) {
+            log.warn("Could not parse stored gateway response: {}", parseEx.getMessage());
+        }
+        return null;
+    }
+
+    private boolean isConstantTimeMatch(String provided, String expected) {
+        if (provided == null || expected == null || provided.isBlank() || expected.isBlank()) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                provided.getBytes(StandardCharsets.UTF_8),
+                expected.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private PaymentVerificationResponse buildSuccessReceiptResponse(Booking confirmedBooking, Transaction transaction) {
+        String eventName = confirmedBooking.getEvent() != null ? confirmedBooking.getEvent().getName() : "N/A";
+        String eventDate = "N/A";
+        String eventTime = "N/A";
+        if (confirmedBooking.getEventSchedule() != null) {
+            if (confirmedBooking.getEventSchedule().getScheduleDate() != null)
+                eventDate = confirmedBooking.getEventSchedule().getScheduleDate()
+                        .format(java.time.format.DateTimeFormatter.ofPattern("dd MMMM yyyy"));
+            if (confirmedBooking.getEventSchedule().getStartTime() != null)
+                eventTime = confirmedBooking.getEventSchedule().getStartTime()
+                        .format(java.time.format.DateTimeFormatter.ofPattern("hh:mm a"));
+        }
+        String venueName = "N/A";
+        if (confirmedBooking.getEvent() != null) {
+            venueName = confirmedBooking.getEvent().getVenueName() != null
+                    ? confirmedBooking.getEvent().getVenueName()
+                    : (confirmedBooking.getEvent().getVenue() != null
+                            ? confirmedBooking.getEvent().getVenue().getName()
+                            : "N/A");
+        }
+        String seatDetails = confirmedBooking.getBookingSeats() == null ? "" : confirmedBooking.getBookingSeats().stream()
+                .sorted((a, b) -> {
+                    if (Boolean.TRUE.equals(a.getIsSharedAreaTicket())
+                            && !Boolean.TRUE.equals(b.getIsSharedAreaTicket()))
+                        return 1;
+                    if (!Boolean.TRUE.equals(a.getIsSharedAreaTicket())
+                            && Boolean.TRUE.equals(b.getIsSharedAreaTicket()))
+                        return -1;
+                    return 0;
+                })
+                .map(bs -> {
+                    if (Boolean.TRUE.equals(bs.getIsSharedAreaTicket()))
+                        return "Shared Area #" + bs.getSharedAreaNumber() + " - " + bs.getTicketCode();
+                    String seatLabel = bs.getVenueSeatId() != null ? bs.getVenueSeatId() : "Seat";
+                    return seatLabel + " - " + bs.getTicketCode();
+                })
+                .collect(java.util.stream.Collectors.joining("\n"));
+        String paymentDate = java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("dd MMMM yyyy, hh:mm a"));
+
+        return PaymentVerificationResponse.builder()
+                .success(true)
+                .status("SUCCESS")
+                .transactionId(transaction != null ? transaction.getTransactionId().toString() : null)
+                .bookingId(confirmedBooking.getBookingId())
+                .bookingReference(confirmedBooking.getBookingReference())
+                .amount(confirmedBooking.getTotalAmount())
+                .discountAmount(confirmedBooking.getDiscountAmount())
+                .discountInfo(confirmedBooking.getDiscountInfo())
+                .message("Payment successful! Your booking is confirmed.")
+                .eventName(eventName)
+                .eventDate(eventDate)
+                .eventTime(eventTime)
+                .venueName(venueName)
+                .ticketCount(confirmedBooking.getBookingSeats() != null ? confirmedBooking.getBookingSeats().size() : 0)
+                .seatDetails(seatDetails)
+                .paymentDate(paymentDate)
+                .build();
     }
 
     @PostMapping("/webhook")
@@ -559,9 +609,23 @@ public class PaymentController {
             }
 
             Booking booking = transaction.getBooking();
+            if (booking != null) {
+                try {
+                    booking = bookingService.getBookingByIdWithDetails(booking.getBookingId());
+                } catch (Exception ignored) {}
+            }
+
+            if (booking == null) {
+                return ResponseEntity.ok(PaymentVerificationResponse.builder()
+                        .success(false)
+                        .status("NOT_FOUND")
+                        .message("Booking not found")
+                        .build());
+            }
 
             UUID userId = extractUserIdFromAuth(authentication);
-            if (!booking.getUser().getUserId().equals(userId) && !authentication.getAuthorities().stream()
+            UUID bookingUserId = (booking.getUser() != null) ? booking.getUser().getUserId() : null;
+            if (bookingUserId != null && !bookingUserId.equals(userId) && !authentication.getAuthorities().stream()
                     .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_SUPER_ADMIN"))) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(PaymentVerificationResponse.builder()
                         .success(false)
@@ -601,19 +665,26 @@ public class PaymentController {
         log.info("Cancelling payment for booking: {}", bookingId);
 
         try {
-            Booking booking = bookingService.getBookingById(bookingId);
+            UUID bookingUuid = UUID.fromString(bookingId);
+            Booking booking = bookingService.getBookingByIdWithDetails(bookingUuid);
             UUID userId = extractUserIdFromAuth(authentication);
+            UUID bookingUserId = (booking.getUser() != null) ? booking.getUser().getUserId() : null;
 
-            if (!booking.getUser().getUserId().equals(userId) && !authentication.getAuthorities().stream()
+            if (bookingUserId != null && !bookingUserId.equals(userId) && !authentication.getAuthorities().stream()
                     .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_SUPER_ADMIN"))) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(java.util.Map.of("message", "Not authorized to cancel this booking"));
             }
 
-            if (booking.getStatus() == Booking.BookingStatus.PENDING) {
-                bookingService.cancelBookingAfterPaymentFailure(UUID.fromString(bookingId), "User cancelled payment");
-                seatService.releaseSeatHolds(userId);
-                
-                return ResponseEntity.ok(java.util.Map.of("message", "Booking cancelled and seats released successfully"));
+            if (booking.getStatus() == Booking.BookingStatus.PENDING
+                    || booking.getStatus() == Booking.BookingStatus.CANCELLED) {
+                bookingService.cancelBookingAfterPaymentFailure(bookingUuid, "Payment cancelled by customer");
+                try {
+                    seatService.releaseSeatHolds(userId);
+                } catch (Exception holdEx) {
+                    log.warn("Non-fatal legacy seat hold release error for user {}: {}", userId, holdEx.getMessage());
+                }
+
+                return ResponseEntity.ok(java.util.Map.of("message", "Booking cancelled, transaction abandoned, and seats released successfully"));
             } else {
                 return ResponseEntity.badRequest().body(java.util.Map.of("message", "Only pending bookings can be cancelled"));
             }

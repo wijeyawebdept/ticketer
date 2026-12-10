@@ -21,7 +21,8 @@ import {
   Chip,
   Card,
   Snackbar,
-  Alert as MuiAlert
+  Alert as MuiAlert,
+  InputAdornment
 } from '@mui/material';
 import {
   Add as AddIcon,
@@ -31,7 +32,8 @@ import {
   ArrowForward as ArrowForwardIcon,
   CheckCircle as CheckCircleIcon,
   Lock as LockIcon,
-  Save as SaveIcon
+  Save as SaveIcon,
+  Clear as ClearIcon
 } from '@mui/icons-material';
 import { Formik, FormikHelpers } from 'formik';
 import * as Yup from 'yup';
@@ -99,6 +101,7 @@ interface FormValues {
   categoryId: string;
   totalCapacity: number | '';
   status: EventStatus;
+  scheduledPublishTime: string;
   ticketCutoffTime: string;
   imageFile: File | null;
   ticketCategories: TicketCategory[];
@@ -314,9 +317,10 @@ const EventForm: React.FC<EventFormProps> = ({ event, onClose, onSuccess }) => {
   };
   
   // Function to get button text based on form state and status
-  const getButtonText = (isUploading: boolean, isSubmitting: boolean, status: EventStatus): string => {
+  const getButtonText = (isUploading: boolean, isSubmitting: boolean, status: EventStatus, scheduledPublishTime?: string): string => {
     if (isUploading) return 'Uploading...';
     if (isSubmitting) return 'Saving...';
+    if (status === EventStatus.DRAFT && scheduledPublishTime) return event?.id ? 'Update & Schedule Publish' : 'Save & Schedule Publish';
     if (status === EventStatus.DRAFT) return event?.id ? 'Update Draft' : 'Save as Draft';
     if (status === EventStatus.PUBLISHED) return event?.id ? 'Update & Publish' : 'Create & Publish Event';
     return event?.id ? 'Update Event' : 'Create Event';
@@ -422,6 +426,7 @@ const EventForm: React.FC<EventFormProps> = ({ event, onClose, onSuccess }) => {
         categoryId: event?.category?.id || '',
         totalCapacity: event?.totalCapacity || '',
         status: event?.status || EventStatus.DRAFT,
+        scheduledPublishTime: event?.scheduledPublishTime ? event.scheduledPublishTime.slice(0, 16) : '',
         ticketCutoffTime: event?.ticketCutoffTime ? event.ticketCutoffTime.slice(0, 16) : '',
         imageFile: null,
         ticketCategories: event?.ticketCategories && event.ticketCategories.length > 0 
@@ -640,6 +645,9 @@ const EventForm: React.FC<EventFormProps> = ({ event, onClose, onSuccess }) => {
             availableSeats: Number(eventData.totalCapacity),
             totalCapacity: selectedVenue?.capacity || Number(eventData.totalCapacity),
             ticketCutoffTime: eventData.ticketCutoffTime ? new Date(eventData.ticketCutoffTime).toISOString().slice(0, 19) : null,
+            scheduledPublishTime: values.status === EventStatus.DRAFT && eventData.scheduledPublishTime
+              ? (eventData.scheduledPublishTime.length === 16 ? eventData.scheduledPublishTime + ':00' : eventData.scheduledPublishTime.slice(0, 19))
+              : null,
             ticketCategories: eventData.ticketCategories.map((category: TicketCategory) => ({
               categoryName: category.categoryName.trim(),
               description: category.description?.trim() || '',
@@ -841,6 +849,9 @@ const EventForm: React.FC<EventFormProps> = ({ event, onClose, onSuccess }) => {
                           }
                           
                           setFieldValue('status', newStatus);
+                          if (newStatus !== EventStatus.DRAFT) {
+                            setFieldValue('scheduledPublishTime', '');
+                          }
                         }}
                         label="Status"
                       >
@@ -854,8 +865,54 @@ const EventForm: React.FC<EventFormProps> = ({ event, onClose, onSuccess }) => {
                       )}
                     </FormControl>
                   </Grid>
+                  <Grid item sm={6} sx={{ display: { xs: 'none', sm: 'block' } }} />
 
-                  <Grid item xs={12}>
+                  <Grid item xs={12} sm={6}>
+                    <TextField
+                      fullWidth
+                      id="scheduledPublishTime"
+                      name="scheduledPublishTime"
+                      label="Scheduled Publish Date & Time (Optional)"
+                      type="datetime-local"
+                      variant="outlined"
+                      margin="normal"
+                      value={values.scheduledPublishTime}
+                      onChange={handleChange}
+                      onBlur={handleBlur}
+                      disabled={values.status !== EventStatus.DRAFT}
+                      InputLabelProps={{
+                        shrink: true,
+                      }}
+                      InputProps={
+                        values.scheduledPublishTime && values.status === EventStatus.DRAFT
+                          ? {
+                              endAdornment: (
+                                <InputAdornment position="end">
+                                  <IconButton
+                                    aria-label="Clear scheduled publish time"
+                                    size="small"
+                                    onClick={() => setFieldValue('scheduledPublishTime', '')}
+                                    edge="end"
+                                  >
+                                    <ClearIcon fontSize="small" />
+                                  </IconButton>
+                                </InputAdornment>
+                              ),
+                            }
+                          : undefined
+                      }
+                      helperText={
+                        values.status !== EventStatus.DRAFT
+                          ? 'Scheduled auto-publish is only available when Status is Draft'
+                          : (touched.scheduledPublishTime && errors.scheduledPublishTime)
+                            ? (errors.scheduledPublishTime as string)
+                            : 'Leave empty to publish manually, or pick a date & time (Sri Lanka Time, UTC+5:30) to auto-publish'
+                      }
+                      error={touched.scheduledPublishTime && Boolean(errors.scheduledPublishTime)}
+                    />
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
                     <TextField
                       fullWidth
                       id="ticketCutoffTime"
@@ -1704,10 +1761,13 @@ const EventForm: React.FC<EventFormProps> = ({ event, onClose, onSuccess }) => {
                     <Alert severity="info" sx={{ mt: 2 }}>
                       <Typography variant="subtitle2" gutterBottom>
                         <CheckCircleIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: 0.5 }} />
-                        Ready to {values.status === EventStatus.DRAFT ? 'Save' : 'Publish'}
+                        Ready to {values.status === EventStatus.DRAFT ? (values.scheduledPublishTime ? 'Schedule Publish' : 'Save') : 'Publish'}
                       </Typography>
                       <Typography variant="body2">
-                        Review all details and click "{getButtonText(uploading, isSubmitting, values.status)}" to finalize your event.
+                        Review all details and click "{getButtonText(uploading, isSubmitting, values.status, values.scheduledPublishTime)}" to finalize your event.
+                        {values.status === EventStatus.DRAFT && values.scheduledPublishTime && (
+                          <> This event will stay in Draft and automatically change to Published on <strong>{new Date(values.scheduledPublishTime).toLocaleString()}</strong>.</>
+                        )}
                       </Typography>
                     </Alert>
                   </Grid>
@@ -1828,7 +1888,7 @@ const EventForm: React.FC<EventFormProps> = ({ event, onClose, onSuccess }) => {
                     onClick={() => {
                     }}
                   >
-                    {getButtonText(uploading, isSubmitting, values.status)}
+                    {getButtonText(uploading, isSubmitting, values.status, values.scheduledPublishTime)}
                   </Button>
                 ) : (
                   <Button
