@@ -24,6 +24,39 @@ public interface TransactionRepository extends JpaRepository<Transaction, UUID> 
                "ORDER BY t.createdAt DESC")
         List<Transaction> findAllRecentTransactionsEager();
 
+        @Query("SELECT t FROM Transaction t " +
+               "LEFT JOIN FETCH t.booking b " +
+               "LEFT JOIN FETCH b.event " +
+               "LEFT JOIN FETCH b.user " +
+               "ORDER BY t.createdAt DESC")
+        List<Transaction> findAllWithBookingDetailsOrderByCreatedAtDesc();
+
+        @Query("SELECT t FROM Transaction t " +
+               "LEFT JOIN FETCH t.booking b " +
+               "LEFT JOIN FETCH b.event " +
+               "LEFT JOIN FETCH b.user " +
+               "WHERE t.transactionId = :transactionId")
+        Optional<Transaction> findByIdWithBookingDetails(UUID transactionId);
+
+        @Query("SELECT t FROM Transaction t " +
+               "LEFT JOIN FETCH t.booking b " +
+               "LEFT JOIN FETCH b.event " +
+               "LEFT JOIN FETCH b.user " +
+               "WHERE b.bookingId = :bookingId " +
+               "ORDER BY t.createdAt DESC")
+        List<Transaction> findByBookingIdWithDetails(UUID bookingId);
+
+        @Query("SELECT t FROM Transaction t " +
+               "LEFT JOIN FETCH t.booking b " +
+               "LEFT JOIN FETCH b.event " +
+               "LEFT JOIN FETCH b.user " +
+               "WHERE t.createdAt BETWEEN :startDate AND :endDate " +
+               "ORDER BY t.createdAt DESC")
+        List<Transaction> findByDateRangeWithDetails(LocalDateTime startDate, LocalDateTime endDate);
+
+        // Batch fetch transactions for a list of booking IDs
+        List<Transaction> findByBooking_BookingIdIn(List<UUID> bookingIds);
+
         // Fallback paginated query for backward compatibility
         Page<Transaction> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
@@ -46,6 +79,15 @@ public interface TransactionRepository extends JpaRepository<Transaction, UUID> 
 
         // Find transactions by status and type, ordered by creation date
         List<Transaction> findByStatusAndTypeOrderByCreatedAtDesc(
+                Transaction.TransactionStatus status,
+                Transaction.TransactionType type
+        );
+
+        @Query("SELECT t FROM Transaction t " +
+               "LEFT JOIN FETCH t.booking " +
+               "WHERE t.status = :status AND t.type = :type " +
+               "ORDER BY t.createdAt DESC")
+        List<Transaction> findByStatusAndTypeWithBookingOrderByCreatedAtDesc(
                 Transaction.TransactionStatus status,
                 Transaction.TransactionType type
         );

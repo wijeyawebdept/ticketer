@@ -26,6 +26,7 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -136,6 +137,31 @@ public class Booking {
     @OneToMany(mappedBy = "booking", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     @org.hibernate.annotations.BatchSize(size = 10)
     private java.util.List<Transaction> transactions;
+
+    // Transient PCI-safe card metadata populated from the booking's payment transaction for admin/organizer views & exports
+    @Transient
+    private String cardScheme;
+
+    @Transient
+    private String cardBrand;
+
+    @Transient
+    private String cardFundingMethod;
+
+    @Transient
+    private String cardIssuer;
+
+    @Transient
+    private String cardMaskedNumber;
+
+    @Transient
+    private String cardLast4;
+
+    @Transient
+    private String cardExpiry;
+
+    @Transient
+    private String cardholderName;
 
     @PrePersist
     protected void onCreate() {

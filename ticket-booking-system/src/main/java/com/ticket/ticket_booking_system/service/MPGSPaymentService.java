@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -651,6 +652,126 @@ public class MPGSPaymentService {
         if (node == null || !node.has(field) || node.get(field).isNull()) return null;
         String val = node.get(field).asText("").trim();
         return val.isEmpty() ? null : val;
+    }
+
+    /**
+     * Extract PCI-safe card metadata from a previously stored raw MPGS JSON payload without making any HTTP call.
+     */
+    public MPGSPaymentResult extractCardMetadataFromRawJson(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(rawJson);
+            JsonNode order = root.has("order") ? root.get("order") : root;
+            CardMetadata meta = extractCardMetadata(root, order);
+            if (meta.scheme == null && meta.brand == null && meta.issuer == null
+                    && meta.maskedNumber == null && meta.last4 == null && meta.expiry == null) {
+                return null;
+            }
+            return MPGSPaymentResult.builder()
+                    .cardType(meta.scheme)
+                    .cardBrand(meta.brand)
+                    .cardFundingMethod(meta.fundingMethod)
+                    .cardIssuer(meta.issuer)
+                    .cardMaskedNumber(meta.maskedNumber)
+                    .cardLast4(meta.last4)
+                    .cardExpiry(meta.expiry)
+                    .cardholderName(meta.cardholderName)
+                    .build();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Backfill missing PCI-safe card metadata on historical SUCCESS payment transactions.
+     * Checks stored payment_gateway_response first, then queries MPGS GET /order/{orderId}.
+     */
+    public Map<String, Object> syncMissingCardDetails(int maxCount) {
+        int limit = Math.min(Math.max(maxCount, 1), 100);
+        List<Transaction> successfulPayments = transactionRepository.findByStatusAndTypeWithBookingOrderByCreatedAtDesc(
+                Transaction.TransactionStatus.SUCCESS,
+                Transaction.TransactionType.PAYMENT
+        );
+
+        List<Transaction> missing = successfulPayments.stream()
+                .filter(t -> t.getCardScheme() == null
+                        && t.getCardMaskedNumber() == null
+                        && t.getCardLast4() == null
+                        && t.getCardIssuer() == null)
+                .toList();
+
+        int totalCandidates = missing.size();
+        List<Transaction> batch = missing.stream().limit(limit).toList();
+
+        int synced = 0;
+        int skipped = 0;
+        int failed = 0;
+
+        for (Transaction tx : batch) {
+            try {
+                MPGSPaymentResult cardResult = extractCardMetadataFromRawJson(tx.getPaymentGatewayResponse());
+
+                if (cardResult == null) {
+                    String orderId = resolveOrderIdForTransaction(tx);
+                    if (orderId != null && !orderId.isBlank()) {
+                        cardResult = verifyPaymentByOrder(orderId);
+                    }
+                }
+
+                boolean hasCardData = cardResult != null && (
+                        (cardResult.getCardType() != null && !cardResult.getCardType().isBlank())
+                        || (cardResult.getCardBrand() != null && !cardResult.getCardBrand().isBlank())
+                        || (cardResult.getCardIssuer() != null && !cardResult.getCardIssuer().isBlank())
+                        || (cardResult.getCardMaskedNumber() != null && !cardResult.getCardMaskedNumber().isBlank())
+                        || (cardResult.getCardLast4() != null && !cardResult.getCardLast4().isBlank())
+                        || (cardResult.getCardExpiry() != null && !cardResult.getCardExpiry().isBlank())
+                );
+
+                if (hasCardData) {
+                    applyCardMetadataToTransaction(tx, cardResult);
+                    transactionRepository.save(tx);
+                    synced++;
+                } else {
+                    skipped++;
+                }
+            } catch (Exception e) {
+                failed++;
+                log.warn("Failed to sync card metadata for transaction {}: {}", tx.getTransactionId(), e.getMessage());
+            }
+        }
+
+        int remaining = Math.max(0, totalCandidates - batch.size());
+        Map<String, Object> summary = new HashMap<>();
+        summary.put("synced", synced);
+        summary.put("skipped", skipped);
+        summary.put("failed", failed);
+        summary.put("remaining", remaining);
+        summary.put("totalCandidates", totalCandidates);
+        log.info("Card metadata sync finished: synced={}, skipped={}, failed={}, remaining={}",
+                synced, skipped, failed, remaining);
+        return summary;
+    }
+
+    private String resolveOrderIdForTransaction(Transaction tx) {
+        try {
+            if (tx.getPaymentGatewayResponse() != null && !tx.getPaymentGatewayResponse().isBlank()) {
+                JsonNode node = objectMapper.readTree(tx.getPaymentGatewayResponse());
+                if (node.has("id") && !node.get("id").asText("").isBlank()) {
+                    return node.get("id").asText();
+                }
+                if (node.has("order") && node.get("order").has("id")
+                        && !node.get("order").get("id").asText("").isBlank()) {
+                    return node.get("order").get("id").asText();
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back to booking UUID below
+        }
+        return tx.getBooking() != null && tx.getBooking().getBookingId() != null
+                ? tx.getBooking().getBookingId().toString()
+                : null;
     }
 
     public static void applyCardMetadataToTransaction(Transaction transaction, MPGSPaymentResult result) {

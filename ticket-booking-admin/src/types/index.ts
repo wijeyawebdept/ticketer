@@ -323,14 +323,24 @@ export enum BookingStatus {
 export interface Transaction {
   id: string;
   transactionId: string; // For backward compatibility
-  booking: Booking;
+  transactionReference?: string;
+  type?: string;
+  booking?: Booking;
+  bookingId?: string;
+  bookingReference?: string;
+  eventName?: string;
+  customerName?: string;
+  customerEmail?: string;
+  customerNic?: string;
   amount: number;
-  status: TransactionStatus;
+  status: TransactionStatus | string;
   paymentMethod: string;
   createdAt: string;
-  completedAt: string | null;
+  completedAt?: string | null;
   transactionDate: string; // Date of transaction
+  updatedAt?: string;
   paymentReference?: string; // Reference number for payment
+  errorMessage?: string;
   notes?: string; // Additional notes
   // PCI-safe payment card metadata from MPGS
   cardScheme?: string;
@@ -345,8 +355,10 @@ export interface Transaction {
 
 export enum TransactionStatus {
   PENDING = 'PENDING',
+  SUCCESS = 'SUCCESS',
   COMPLETED = 'COMPLETED',
   FAILED = 'FAILED',
+  CANCELLED = 'CANCELLED',
   REFUNDED = 'REFUNDED'
 }
 

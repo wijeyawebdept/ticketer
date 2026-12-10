@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -763,6 +764,7 @@ public class BookingService {
                     booking.getBookingSeats().size();
                 }
             });
+            populateTransientCardMetadata(page.getContent());
             
             log.info("Successfully fetched {} bookings for admin", page.getContent().size());
             return page;
@@ -801,6 +803,7 @@ public class BookingService {
                 booking.getBookingSeats().size();
             }
         });
+        populateTransientCardMetadata(page.getContent());
         
         return page;
     }
@@ -840,11 +843,74 @@ public class BookingService {
                     booking.getBookingSeats().size();
                 }
             });
+            populateTransientCardMetadata(page.getContent());
             
             return page;
         } catch (Exception e) {
             log.error("Error fetching bookings for organizer: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to fetch bookings: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Batch-loads PCI-safe payment card metadata onto Booking transient fields in a single query
+     * so admin/organizer booking tables and CSV/Excel exports display card info without N+1 queries.
+     */
+    private void populateTransientCardMetadata(List<Booking> bookings) {
+        if (bookings == null || bookings.isEmpty()) {
+            return;
+        }
+        try {
+            List<UUID> bookingIds = bookings.stream()
+                    .map(Booking::getBookingId)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toList());
+            if (bookingIds.isEmpty()) {
+                return;
+            }
+            List<Transaction> transactions = transactionRepository.findByBooking_BookingIdIn(bookingIds);
+            if (transactions == null || transactions.isEmpty()) {
+                return;
+            }
+            Map<UUID, List<Transaction>> txByBooking = transactions.stream()
+                    .filter(t -> t.getBooking() != null && t.getBooking().getBookingId() != null)
+                    .collect(Collectors.groupingBy(t -> t.getBooking().getBookingId()));
+
+            for (Booking booking : bookings) {
+                List<Transaction> bookingTxs = txByBooking.get(booking.getBookingId());
+                if (bookingTxs == null || bookingTxs.isEmpty()) {
+                    continue;
+                }
+                Transaction cardTx = bookingTxs.stream()
+                        .filter(t -> t.getType() == Transaction.TransactionType.PAYMENT
+                                && (t.getCardScheme() != null || t.getCardMaskedNumber() != null || t.getCardIssuer() != null || t.getCardLast4() != null))
+                        .sorted((a, b) -> {
+                            boolean aSuccess = a.getStatus() == Transaction.TransactionStatus.SUCCESS;
+                            boolean bSuccess = b.getStatus() == Transaction.TransactionStatus.SUCCESS;
+                            if (aSuccess != bSuccess) {
+                                return aSuccess ? -1 : 1;
+                            }
+                            if (a.getCreatedAt() == null && b.getCreatedAt() == null) return 0;
+                            if (a.getCreatedAt() == null) return 1;
+                            if (b.getCreatedAt() == null) return -1;
+                            return b.getCreatedAt().compareTo(a.getCreatedAt());
+                        })
+                        .findFirst()
+                        .orElse(null);
+
+                if (cardTx != null) {
+                    booking.setCardScheme(cardTx.getCardScheme());
+                    booking.setCardBrand(cardTx.getCardBrand());
+                    booking.setCardFundingMethod(cardTx.getCardFundingMethod());
+                    booking.setCardIssuer(cardTx.getCardIssuer());
+                    booking.setCardMaskedNumber(cardTx.getCardMaskedNumber());
+                    booking.setCardLast4(cardTx.getCardLast4());
+                    booking.setCardExpiry(cardTx.getCardExpiry());
+                    booking.setCardholderName(cardTx.getCardholderName());
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Failed to batch-populate transient card metadata for bookings: {}", e.getMessage());
         }
     }
 

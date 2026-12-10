@@ -460,6 +460,9 @@ const Bookings: React.FC = () => {
         ? `${sched.scheduleDate} (${sched.startTime?.substring(0, 5) || ''} - ${sched.endTime?.substring(0, 5) || ''})`
         : (b.scheduleDate ? `${b.scheduleDate} (${b.scheduleStartTime || ''})` : 'N/A');
 
+      const cardType = [b.cardScheme || b.cardBrand, b.cardFundingMethod].filter(Boolean).join(' · ') || 'N/A';
+      const maskedCard = b.cardMaskedNumber || (b.cardLast4 ? `**** ${b.cardLast4}` : 'N/A');
+
       return {
         'Booking Reference': b.bookingReference,
         'Event Name': getEventName(b),
@@ -468,6 +471,11 @@ const Bookings: React.FC = () => {
         'NIC / ID': b.customerNic || b.user?.nic || 'N/A',
         'Tickets': b.numberOfTickets || b.ticketCount || 0,
         'Total Amount (Rs.)': b.totalAmount || 0,
+        'Card Type': cardType,
+        'Issuing Bank': b.cardIssuer || 'N/A',
+        'Masked Card': maskedCard,
+        'Card Expiry': b.cardExpiry || 'N/A',
+        'Cardholder Name': b.cardholderName || 'N/A',
         'Booking Date': formatBookingDate(b.bookingTime),
         'Booking Time': formatBookingTime(b.bookingTime),
         'Status': b.status,
@@ -874,66 +882,81 @@ const Bookings: React.FC = () => {
                                         </Alert>
                                       )}
 
-                                      {detailedBooking && (
-                                        detailedBooking.cardScheme ||
-                                        detailedBooking.cardIssuer ||
-                                        detailedBooking.cardMaskedNumber ||
-                                        detailedBooking.cardLast4 ||
-                                        detailedBooking.cardExpiry
-                                      ) && (
-                                        <Paper
-                                          variant="outlined"
-                                          sx={{
-                                            p: 1.5,
-                                            mb: 2,
-                                            borderRadius: 2,
-                                            bgcolor: '#ffffff',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            flexWrap: 'wrap',
-                                            gap: 1.5,
-                                          }}
-                                        >
-                                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mr: 0.5 }}>
-                                            <CreditCardIcon color="primary" fontSize="small" />
-                                            <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', color: 'text.secondary' }}>
-                                              Payment Card
-                                            </Typography>
-                                          </Box>
-                                          {(detailedBooking.cardScheme || detailedBooking.cardBrand) && (
-                                            <Chip
-                                              size="small"
-                                              color="primary"
-                                              variant="outlined"
-                                              label={[
-                                                detailedBooking.cardScheme || detailedBooking.cardBrand,
-                                                detailedBooking.cardFundingMethod,
-                                              ].filter(Boolean).join(' · ')}
-                                              sx={{ fontWeight: 600 }}
-                                            />
-                                          )}
-                                          {detailedBooking.cardIssuer && (
-                                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                                              Bank: {detailedBooking.cardIssuer}
-                                            </Typography>
-                                          )}
-                                          {(detailedBooking.cardMaskedNumber || detailedBooking.cardLast4) && (
-                                            <Typography variant="body2" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
-                                              Card: {detailedBooking.cardMaskedNumber || `•••• ${detailedBooking.cardLast4}`}
-                                            </Typography>
-                                          )}
-                                          {detailedBooking.cardExpiry && (
-                                            <Typography variant="body2" color="text.secondary">
-                                              Exp: {detailedBooking.cardExpiry}
-                                            </Typography>
-                                          )}
-                                          {detailedBooking.cardholderName && (
-                                            <Typography variant="body2" color="text.secondary">
-                                              Name: {detailedBooking.cardholderName}
-                                            </Typography>
-                                          )}
-                                        </Paper>
-                                      )}
+                                      {(() => {
+                                        const cardSource =
+                                          detailedBooking &&
+                                          (detailedBooking.cardScheme ||
+                                            detailedBooking.cardBrand ||
+                                            detailedBooking.cardIssuer ||
+                                            detailedBooking.cardMaskedNumber ||
+                                            detailedBooking.cardLast4 ||
+                                            detailedBooking.cardExpiry)
+                                            ? detailedBooking
+                                            : booking;
+                                        const hasCardInfo = Boolean(
+                                          cardSource.cardScheme ||
+                                            cardSource.cardBrand ||
+                                            cardSource.cardIssuer ||
+                                            cardSource.cardMaskedNumber ||
+                                            cardSource.cardLast4 ||
+                                            cardSource.cardExpiry
+                                        );
+                                        if (!hasCardInfo) return null;
+                                        return (
+                                          <Paper
+                                            variant="outlined"
+                                            sx={{
+                                              p: 1.5,
+                                              mb: 2,
+                                              borderRadius: 2,
+                                              bgcolor: '#ffffff',
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                              flexWrap: 'wrap',
+                                              gap: 1.5,
+                                            }}
+                                          >
+                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mr: 0.5 }}>
+                                              <CreditCardIcon color="primary" fontSize="small" />
+                                              <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', color: 'text.secondary' }}>
+                                                Payment Card
+                                              </Typography>
+                                            </Box>
+                                            {(cardSource.cardScheme || cardSource.cardBrand) && (
+                                              <Chip
+                                                size="small"
+                                                color="primary"
+                                                variant="outlined"
+                                                label={[
+                                                  cardSource.cardScheme || cardSource.cardBrand,
+                                                  cardSource.cardFundingMethod,
+                                                ].filter(Boolean).join(' · ')}
+                                                sx={{ fontWeight: 600 }}
+                                              />
+                                            )}
+                                            {cardSource.cardIssuer && (
+                                              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                                Bank: {cardSource.cardIssuer}
+                                              </Typography>
+                                            )}
+                                            {(cardSource.cardMaskedNumber || cardSource.cardLast4) && (
+                                              <Typography variant="body2" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
+                                                Card: {cardSource.cardMaskedNumber || `•••• ${cardSource.cardLast4}`}
+                                              </Typography>
+                                            )}
+                                            {cardSource.cardExpiry && (
+                                              <Typography variant="body2" color="text.secondary">
+                                                Exp: {cardSource.cardExpiry}
+                                              </Typography>
+                                            )}
+                                            {cardSource.cardholderName && (
+                                              <Typography variant="body2" color="text.secondary">
+                                                Name: {cardSource.cardholderName}
+                                              </Typography>
+                                            )}
+                                          </Paper>
+                                        );
+                                      })()}
 
                                       {isLoadingTickets ? (
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 3, justifyContent: 'center' }}>

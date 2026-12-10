@@ -18,7 +18,7 @@ class TransactionService {
   }
 
   async getTransactionsForBooking(bookingId: string): Promise<Transaction[]> {
-    const response = await api.get<Transaction[]>(`/api/admin/bookings/${bookingId}/transactions`);
+    const response = await api.get<Transaction[]>(`/api/admin/transactions/by-booking/${bookingId}`);
     return response.data;
   }
 
@@ -26,6 +26,23 @@ class TransactionService {
     const response = await api.get<Transaction[]>(
       `/api/admin/transactions/by-date?startDate=${startDate}&endDate=${endDate}`
     );
+    return response.data;
+  }
+
+  async syncMissingCardDetails(limit: number = 50): Promise<{
+    synced: number;
+    skipped: number;
+    failed: number;
+    remaining: number;
+    totalCandidates: number;
+  }> {
+    const response = await api.post<{
+      synced: number;
+      skipped: number;
+      failed: number;
+      remaining: number;
+      totalCandidates: number;
+    }>(`/api/admin/transactions/sync-card-details?limit=${limit}`);
     return response.data;
   }
 }
