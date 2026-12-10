@@ -280,6 +280,16 @@ export interface Booking {
   customerPhone?: string;
   customerEmail?: string;
   finalAmount?: number;
+
+  // PCI-safe payment card metadata from MPGS
+  cardScheme?: string;
+  cardBrand?: string;
+  cardFundingMethod?: string;
+  cardIssuer?: string;
+  cardMaskedNumber?: string;
+  cardLast4?: string;
+  cardExpiry?: string;
+  cardholderName?: string;
   
   // Legacy field for backward compatibility
   id?: string;
@@ -322,6 +332,15 @@ export interface Transaction {
   transactionDate: string; // Date of transaction
   paymentReference?: string; // Reference number for payment
   notes?: string; // Additional notes
+  // PCI-safe payment card metadata from MPGS
+  cardScheme?: string;
+  cardBrand?: string;
+  cardFundingMethod?: string;
+  cardIssuer?: string;
+  cardMaskedNumber?: string;
+  cardLast4?: string;
+  cardExpiry?: string;
+  cardholderName?: string;
 }
 
 export enum TransactionStatus {

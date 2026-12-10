@@ -77,6 +77,31 @@ public class Transaction {
     @Column(name = "error_message", columnDefinition = "TEXT")
     private String errorMessage;
 
+    // PCI-DSS SAQ-A safe card metadata returned by MPGS (never store full PAN or CVV)
+    @Column(name = "card_scheme", length = 30)
+    private String cardScheme;
+
+    @Column(name = "card_brand", length = 50)
+    private String cardBrand;
+
+    @Column(name = "card_funding_method", length = 30)
+    private String cardFundingMethod;
+
+    @Column(name = "card_issuer", length = 150)
+    private String cardIssuer;
+
+    @Column(name = "card_masked_number", length = 30)
+    private String cardMaskedNumber;
+
+    @Column(name = "card_last4", length = 10)
+    private String cardLast4;
+
+    @Column(name = "card_expiry", length = 10)
+    private String cardExpiry;
+
+    @Column(name = "cardholder_name", length = 150)
+    private String cardholderName;
+
     @PrePersist
     protected void onCreate() {
         createdAt = LocalDateTime.now();

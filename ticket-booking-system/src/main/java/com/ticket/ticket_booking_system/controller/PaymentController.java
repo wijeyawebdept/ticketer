@@ -192,6 +192,7 @@ public class PaymentController {
                     : Transaction.TransactionStatus.FAILED;
 
             transactionService.updateTransactionStatus(sessionId, newStatus, result.getRawResponse());
+            transactionService.updateTransactionCardDetails(sessionId, result);
 
             if (result.isSuccess()) {
                 Booking confirmedBooking = bookingService.confirmBookingAfterPayment(booking.getBookingId());
@@ -351,6 +352,7 @@ public class PaymentController {
             }
 
             boolean isSuccess;
+            MPGSPaymentResult orderDetailsResult = null;
             if (resultIndicator != null && storedSuccessIndicator != null) {
                 // Official MPGS approach: compare resultIndicator from redirect URL vs stored successIndicator
                 isSuccess = indicatorMatches;
@@ -359,8 +361,8 @@ public class PaymentController {
                 // Fallback (authenticated callers only): query the MPGS order API directly
                 log.warn("Falling back to MPGS order API (resultIndicatorPresent={}, storedSuccessIndicatorPresent={})",
                         resultIndicator != null, storedSuccessIndicator != null);
-                MPGSPaymentResult fallbackResult = mpgsPaymentService.verifyPaymentByOrder(bookingId.toString());
-                isSuccess = fallbackResult.isSuccess();
+                orderDetailsResult = mpgsPaymentService.verifyPaymentByOrder(bookingId.toString());
+                isSuccess = orderDetailsResult.isSuccess();
                 log.info("MPGS order API fallback result: success={}", isSuccess);
             }
 
@@ -376,6 +378,25 @@ public class PaymentController {
                     transaction.getTransactionReference(), newStatus, rawResponse);
 
             if (isSuccess) {
+                // Fetch PCI-safe card metadata (scheme, funding method, issuing bank, masked number, expiry)
+                // from MPGS Order API without ever blocking or failing confirmation if MPGS is temporarily slow.
+                if (orderDetailsResult == null) {
+                    try {
+                        orderDetailsResult = mpgsPaymentService.verifyPaymentByOrder(bookingId.toString());
+                    } catch (Exception cardEx) {
+                        log.warn("Non-fatal MPGS card metadata lookup failed for booking {}: {}",
+                                bookingId, cardEx.getMessage());
+                    }
+                }
+                if (orderDetailsResult != null) {
+                    try {
+                        transactionService.updateTransactionCardDetails(
+                                transaction.getTransactionReference(), orderDetailsResult);
+                    } catch (Exception saveCardEx) {
+                        log.warn("Non-fatal error saving card metadata for booking {}: {}",
+                                bookingId, saveCardEx.getMessage());
+                    }
+                }
                 // Mobile browsers can hit the return URL more than once, and the webhook
                 // may confirm concurrently - treat an already-confirmed booking as success
                 // instead of failing the whole verification.
@@ -406,7 +427,7 @@ public class PaymentController {
                                 confirmedBooking,
                                 customerEmail,
                                 transaction.getTransactionId().toString(),
-                                null);
+                                orderDetailsResult != null ? orderDetailsResult.getCardType() : null);
                     }
 
                     if (confirmedBooking.getEvent() != null && confirmedBooking.getEvent().getOrganizer() != null) {

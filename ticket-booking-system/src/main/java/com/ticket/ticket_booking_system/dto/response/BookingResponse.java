@@ -68,6 +68,16 @@ public class BookingResponse {
     // Cancellation info
     private LocalDateTime cancelledAt;
     private String cancellationReason;
+
+    // PCI-safe payment card metadata (populated from MPGS payment transaction)
+    private String cardScheme;
+    private String cardBrand;
+    private String cardFundingMethod;
+    private String cardIssuer;
+    private String cardMaskedNumber;
+    private String cardLast4;
+    private String cardExpiry;
+    private String cardholderName;
     
     @Data
     @Builder

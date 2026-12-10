@@ -48,6 +48,7 @@ import {
   ChevronLeft as ChevronLeftIcon,
   ChevronRight as ChevronRightIcon,
   PanToolAlt as DragIcon,
+  CreditCard as CreditCardIcon,
 } from '@mui/icons-material';
 import { BookingService, paymentService } from '../../services';
 import { Booking, BookingSeatInfo, BookingStatus } from '../../types';
@@ -871,6 +872,67 @@ const Bookings: React.FC = () => {
                                         >
                                           This booking is <strong>{booking.status}</strong> — these ticket QR codes are not valid for venue entry.
                                         </Alert>
+                                      )}
+
+                                      {detailedBooking && (
+                                        detailedBooking.cardScheme ||
+                                        detailedBooking.cardIssuer ||
+                                        detailedBooking.cardMaskedNumber ||
+                                        detailedBooking.cardLast4 ||
+                                        detailedBooking.cardExpiry
+                                      ) && (
+                                        <Paper
+                                          variant="outlined"
+                                          sx={{
+                                            p: 1.5,
+                                            mb: 2,
+                                            borderRadius: 2,
+                                            bgcolor: '#ffffff',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            flexWrap: 'wrap',
+                                            gap: 1.5,
+                                          }}
+                                        >
+                                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mr: 0.5 }}>
+                                            <CreditCardIcon color="primary" fontSize="small" />
+                                            <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', color: 'text.secondary' }}>
+                                              Payment Card
+                                            </Typography>
+                                          </Box>
+                                          {(detailedBooking.cardScheme || detailedBooking.cardBrand) && (
+                                            <Chip
+                                              size="small"
+                                              color="primary"
+                                              variant="outlined"
+                                              label={[
+                                                detailedBooking.cardScheme || detailedBooking.cardBrand,
+                                                detailedBooking.cardFundingMethod,
+                                              ].filter(Boolean).join(' · ')}
+                                              sx={{ fontWeight: 600 }}
+                                            />
+                                          )}
+                                          {detailedBooking.cardIssuer && (
+                                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                              Bank: {detailedBooking.cardIssuer}
+                                            </Typography>
+                                          )}
+                                          {(detailedBooking.cardMaskedNumber || detailedBooking.cardLast4) && (
+                                            <Typography variant="body2" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
+                                              Card: {detailedBooking.cardMaskedNumber || `•••• ${detailedBooking.cardLast4}`}
+                                            </Typography>
+                                          )}
+                                          {detailedBooking.cardExpiry && (
+                                            <Typography variant="body2" color="text.secondary">
+                                              Exp: {detailedBooking.cardExpiry}
+                                            </Typography>
+                                          )}
+                                          {detailedBooking.cardholderName && (
+                                            <Typography variant="body2" color="text.secondary">
+                                              Name: {detailedBooking.cardholderName}
+                                            </Typography>
+                                          )}
+                                        </Paper>
                                       )}
 
                                       {isLoadingTickets ? (

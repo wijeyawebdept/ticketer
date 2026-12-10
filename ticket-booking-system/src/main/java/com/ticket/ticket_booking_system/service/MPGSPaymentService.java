@@ -199,8 +199,7 @@ public class MPGSPaymentService {
             boolean isSuccess = false;
             String gatewayCode = "";
             String errorMessage = "";
-            String cardType = "";
-            String cardLast4 = "";
+            CardMetadata cardMeta = new CardMetadata();
 
             if (order != null && !order.isMissingNode()) {
                 String orderStatus = order.has("status") ? order.get("status").asText() : "";
@@ -211,27 +210,12 @@ public class MPGSPaymentService {
                         || "APPROVED".equalsIgnoreCase(orderStatus)
                         || "SUCCESS".equalsIgnoreCase(orderStatus);
 
-                if (order.has("transaction") && order.get("transaction").isArray() && order.get("transaction").size() > 0) {
-                    JsonNode tx = order.get("transaction").get(0);
+                cardMeta = extractCardMetadata(responseJson, order);
 
+                if (order.has("transaction") && order.get("transaction").isArray() && order.get("transaction").size() > 0) {
+                    JsonNode tx = order.get("transaction").get(order.get("transaction").size() - 1);
                     if (tx.has("gatewayCode")) {
                         gatewayCode = tx.get("gatewayCode").asText();
-                    }
-
-                    if (tx.has("sourceOfFunds")) {
-                        JsonNode sof = tx.get("sourceOfFunds");
-                        if (sof.has("provided") && sof.get("provided").has("card")) {
-                            JsonNode card = sof.get("provided").get("card");
-                            if (card.has("number")) {
-                                String fullCard = card.get("number").asText();
-                                cardLast4 = fullCard.length() >= 4
-                                        ? fullCard.substring(fullCard.length() - 4)
-                                        : fullCard;
-                            }
-                            if (card.has("scheme")) {
-                                cardType = card.get("scheme").asText();
-                            }
-                        }
                     }
                 }
 
@@ -255,8 +239,8 @@ public class MPGSPaymentService {
                     ? order.get("currency").asText()
                     : mpgsConfig.getCurrency();
 
-            log.info("Payment verification result: SessionID={}, Success={}, GatewayCode={}, OrderID={}",
-                    sessionId, isSuccess, gatewayCode, orderId);
+            log.info("Payment verification result: SessionID={}, Success={}, GatewayCode={}, OrderID={}, Card={} ({})",
+                    sessionId, isSuccess, gatewayCode, orderId, cardMeta.scheme, cardMeta.issuer);
 
             return MPGSPaymentResult.builder()
                     .success(isSuccess)
@@ -269,8 +253,14 @@ public class MPGSPaymentService {
                     .gatewayCode(gatewayCode)
                     .errorMessage(errorMessage)
                     .rawResponse(responseBody)
-                    .cardType(cardType)
-                    .cardLast4(cardLast4)
+                    .cardType(cardMeta.scheme)
+                    .cardBrand(cardMeta.brand)
+                    .cardFundingMethod(cardMeta.fundingMethod)
+                    .cardIssuer(cardMeta.issuer)
+                    .cardMaskedNumber(cardMeta.maskedNumber)
+                    .cardLast4(cardMeta.last4)
+                    .cardExpiry(cardMeta.expiry)
+                    .cardholderName(cardMeta.cardholderName)
                     .build();
 
         } catch (WebClientResponseException e) {
@@ -314,34 +304,17 @@ public class MPGSPaymentService {
             String orderStatus = order.has("status") ? order.get("status").asText() : "";
             String gatewayCode = orderStatus;
             String errorMessage = "";
-            String cardType = "";
-            String cardLast4 = "";
+            CardMetadata cardMeta = extractCardMetadata(responseJson, order);
 
             boolean isSuccess = "CAPTURED".equalsIgnoreCase(orderStatus)
                     || "APPROVED".equalsIgnoreCase(orderStatus)
                     || "SUCCESS".equalsIgnoreCase(orderStatus);
 
             if (order.has("transaction") && order.get("transaction").isArray() && order.get("transaction").size() > 0) {
-                JsonNode tx = order.get("transaction").get(0);
-
-                if (tx.has("gatewayCode")) {
-                    gatewayCode = tx.get("gatewayCode").asText();
-                    isSuccess = isSuccess || "APPROVED".equalsIgnoreCase(gatewayCode);
-                }
-
-                if (tx.has("sourceOfFunds")) {
-                    JsonNode sof = tx.get("sourceOfFunds");
-                    if (sof.has("provided") && sof.get("provided").has("card")) {
-                        JsonNode card = sof.get("provided").get("card");
-                        if (card.has("number")) {
-                            String fullCard = card.get("number").asText();
-                            cardLast4 = fullCard.length() >= 4
-                                    ? fullCard.substring(fullCard.length() - 4)
-                                    : fullCard;
-                        }
-                        if (card.has("scheme")) {
-                            cardType = card.get("scheme").asText();
-                        }
+                for (JsonNode tx : order.get("transaction")) {
+                    if (tx.has("gatewayCode")) {
+                        gatewayCode = tx.get("gatewayCode").asText();
+                        isSuccess = isSuccess || "APPROVED".equalsIgnoreCase(gatewayCode);
                     }
                 }
             }
@@ -359,8 +332,8 @@ public class MPGSPaymentService {
                     ? order.get("currency").asText()
                     : mpgsConfig.getCurrency();
 
-            log.info("Order verification result: OrderID={}, Status={}, GatewayCode={}, Success={}",
-                    orderId, orderStatus, gatewayCode, isSuccess);
+            log.info("Order verification result: OrderID={}, Status={}, GatewayCode={}, Success={}, Card={} ({})",
+                    orderId, orderStatus, gatewayCode, isSuccess, cardMeta.scheme, cardMeta.issuer);
 
             return MPGSPaymentResult.builder()
                     .success(isSuccess)
@@ -373,8 +346,14 @@ public class MPGSPaymentService {
                     .gatewayCode(gatewayCode)
                     .errorMessage(errorMessage)
                     .rawResponse(responseBody)
-                    .cardType(cardType)
-                    .cardLast4(cardLast4)
+                    .cardType(cardMeta.scheme)
+                    .cardBrand(cardMeta.brand)
+                    .cardFundingMethod(cardMeta.fundingMethod)
+                    .cardIssuer(cardMeta.issuer)
+                    .cardMaskedNumber(cardMeta.maskedNumber)
+                    .cardLast4(cardMeta.last4)
+                    .cardExpiry(cardMeta.expiry)
+                    .cardholderName(cardMeta.cardholderName)
                     .build();
 
         } catch (WebClientResponseException e) {
@@ -527,6 +506,7 @@ public class MPGSPaymentService {
                             ? Transaction.TransactionStatus.SUCCESS
                             : Transaction.TransactionStatus.FAILED);
                     transaction.setPaymentGatewayResponse(result.getRawResponse());
+                    applyCardMetadataToTransaction(transaction, result);
                     transactionRepository.save(transaction);
 
                     log.info("Transaction updated via webhook: TransactionID={}, Status={}",
@@ -574,5 +554,130 @@ public class MPGSPaymentService {
             return statusCode >= 500 || statusCode == 429;
         }
         return false;
+    }
+
+    private static class CardMetadata {
+        String scheme;
+        String brand;
+        String fundingMethod;
+        String issuer;
+        String maskedNumber;
+        String last4;
+        String expiry;
+        String cardholderName;
+    }
+
+    /**
+     * Extract PCI-DSS SAQ-A safe card metadata from MPGS order/session JSON.
+     * Checks root sourceOfFunds, order.sourceOfFunds, and all order.transaction[] entries.
+     * Never reads or stores CVV or unmasked full PANs.
+     */
+    private CardMetadata extractCardMetadata(JsonNode root, JsonNode order) {
+        CardMetadata meta = new CardMetadata();
+        populateFromSourceOfFunds(meta, root != null ? root.path("sourceOfFunds") : null);
+        if (order != null && !order.isMissingNode()) {
+            populateFromSourceOfFunds(meta, order.path("sourceOfFunds"));
+            JsonNode transactions = order.path("transaction");
+            if (transactions.isArray()) {
+                for (JsonNode tx : transactions) {
+                    populateFromSourceOfFunds(meta, tx.path("sourceOfFunds"));
+                }
+            }
+        }
+        return meta;
+    }
+
+    private void populateFromSourceOfFunds(CardMetadata meta, JsonNode sof) {
+        if (sof == null || sof.isMissingNode()) return;
+        JsonNode card = sof.path("provided").path("card");
+        if (card.isMissingNode()) return;
+
+        String scheme = textOrNull(card, "scheme");
+        String brand = textOrNull(card, "brand");
+        String fundingMethod = textOrNull(card, "fundingMethod");
+        String issuer = textOrNull(card, "issuer");
+        String number = textOrNull(card, "number");
+        String nameOnCard = textOrNull(card, "nameOnCard");
+
+        if (scheme != null) meta.scheme = scheme;
+        if (brand != null) {
+            meta.brand = brand;
+            if (meta.scheme == null) meta.scheme = brand;
+        }
+        if (fundingMethod != null) meta.fundingMethod = fundingMethod;
+        if (issuer != null) meta.issuer = issuer;
+        if (nameOnCard != null) meta.cardholderName = nameOnCard;
+
+        if (number != null) {
+            meta.maskedNumber = ensureMaskedPan(number);
+            String digitsOnly = number.replaceAll("[^0-9]", "");
+            if (digitsOnly.length() >= 4) {
+                meta.last4 = digitsOnly.substring(digitsOnly.length() - 4);
+            }
+        }
+
+        JsonNode expiry = card.path("expiry");
+        if (!expiry.isMissingNode()) {
+            String month = textOrNull(expiry, "month");
+            String year = textOrNull(expiry, "year");
+            if (month != null && year != null) {
+                String paddedMonth = month.length() == 1 ? "0" + month : month;
+                String shortYear = year.length() == 4 ? year.substring(2) : year;
+                meta.expiry = paddedMonth + "/" + shortYear;
+            }
+        }
+    }
+
+    /**
+     * Defensively ensure any card number stored is strictly masked (max first 6 BIN + last 4).
+     */
+    private String ensureMaskedPan(String rawNumber) {
+        if (rawNumber == null) return null;
+        String trimmed = rawNumber.trim();
+        if (trimmed.contains("x") || trimmed.contains("X") || trimmed.contains("*")) {
+            return trimmed;
+        }
+        String digits = trimmed.replaceAll("[^0-9]", "");
+        if (digits.length() >= 12) {
+            String bin = digits.substring(0, 6);
+            String last4 = digits.substring(digits.length() - 4);
+            String maskedMiddle = "x".repeat(digits.length() - 10);
+            return bin + maskedMiddle + last4;
+        }
+        return trimmed;
+    }
+
+    private String textOrNull(JsonNode node, String field) {
+        if (node == null || !node.has(field) || node.get(field).isNull()) return null;
+        String val = node.get(field).asText("").trim();
+        return val.isEmpty() ? null : val;
+    }
+
+    public static void applyCardMetadataToTransaction(Transaction transaction, MPGSPaymentResult result) {
+        if (transaction == null || result == null) return;
+        if (result.getCardType() != null && !result.getCardType().isBlank()) {
+            transaction.setCardScheme(result.getCardType());
+        }
+        if (result.getCardBrand() != null && !result.getCardBrand().isBlank()) {
+            transaction.setCardBrand(result.getCardBrand());
+        }
+        if (result.getCardFundingMethod() != null && !result.getCardFundingMethod().isBlank()) {
+            transaction.setCardFundingMethod(result.getCardFundingMethod());
+        }
+        if (result.getCardIssuer() != null && !result.getCardIssuer().isBlank()) {
+            transaction.setCardIssuer(result.getCardIssuer());
+        }
+        if (result.getCardMaskedNumber() != null && !result.getCardMaskedNumber().isBlank()) {
+            transaction.setCardMaskedNumber(result.getCardMaskedNumber());
+        }
+        if (result.getCardLast4() != null && !result.getCardLast4().isBlank()) {
+            transaction.setCardLast4(result.getCardLast4());
+        }
+        if (result.getCardExpiry() != null && !result.getCardExpiry().isBlank()) {
+            transaction.setCardExpiry(result.getCardExpiry());
+        }
+        if (result.getCardholderName() != null && !result.getCardholderName().isBlank()) {
+            transaction.setCardholderName(result.getCardholderName());
+        }
     }
 }

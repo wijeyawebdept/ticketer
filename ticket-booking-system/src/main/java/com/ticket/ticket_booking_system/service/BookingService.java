@@ -181,6 +181,12 @@ public class BookingService {
             transactionService.updateTransactionStatus(
                     tx.getTransactionReference(), Transaction.TransactionStatus.SUCCESS,
                     tx.getPaymentGatewayResponse());
+            try {
+                MPGSPaymentResult lateOrderDetails = mpgsPaymentService.verifyPaymentByOrder(bookingId.toString());
+                transactionService.updateTransactionCardDetails(tx.getTransactionReference(), lateOrderDetails);
+            } catch (Exception cardEx) {
+                log.warn("Non-fatal card metadata fetch failed for late booking {}: {}", bookingId, cardEx.getMessage());
+            }
         }
 
         try {
@@ -1023,6 +1029,33 @@ public class BookingService {
         String masterQrContent = "{\"app\":\"TICKETER\",\"type\":\"BOOKING\",\"ref\":\"" + booking.getBookingReference() + "\",\"event\":\"" + (booking.getEvent() != null ? booking.getEvent().getName() : "") + "\"}";
         builder.qrCodeBase64(emailService.generateQrCodeBase64(masterQrContent));
         
+        // Attach PCI-safe payment card metadata from the booking's successful (or latest) payment transaction
+        try {
+            List<Transaction> bookingTxList = transactionRepository.findByBooking_BookingId(booking.getBookingId());
+            if (bookingTxList != null && !bookingTxList.isEmpty()) {
+                Transaction paymentTx = bookingTxList.stream()
+                        .filter(t -> t.getType() == Transaction.TransactionType.PAYMENT
+                                && t.getStatus() == Transaction.TransactionStatus.SUCCESS)
+                        .findFirst()
+                        .orElseGet(() -> bookingTxList.stream()
+                                .filter(t -> t.getType() == Transaction.TransactionType.PAYMENT)
+                                .findFirst()
+                                .orElse(null));
+                if (paymentTx != null) {
+                    builder.cardScheme(paymentTx.getCardScheme())
+                           .cardBrand(paymentTx.getCardBrand())
+                           .cardFundingMethod(paymentTx.getCardFundingMethod())
+                           .cardIssuer(paymentTx.getCardIssuer())
+                           .cardMaskedNumber(paymentTx.getCardMaskedNumber())
+                           .cardLast4(paymentTx.getCardLast4())
+                           .cardExpiry(paymentTx.getCardExpiry())
+                           .cardholderName(paymentTx.getCardholderName());
+                }
+            }
+        } catch (Exception txEx) {
+            log.warn("Could not load payment card metadata for booking {}: {}", booking.getBookingId(), txEx.getMessage());
+        }
+
         // Map user information
         if (booking.getUser() != null) {
             builder.userId(booking.getUser().getUserId())

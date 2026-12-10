@@ -87,7 +87,38 @@ const Transactions: React.FC = () => {
     { 
       field: 'paymentMethod', 
       headerName: 'Payment Method', 
-      width: 150 
+      width: 140 
+    },
+    {
+      field: 'cardScheme',
+      headerName: 'Card Type',
+      width: 140,
+      valueGetter: (params) => {
+        const scheme = params.row.cardScheme || params.row.cardBrand;
+        const funding = params.row.cardFundingMethod;
+        return scheme ? [scheme, funding].filter(Boolean).join(' · ') : 'N/A';
+      },
+    },
+    {
+      field: 'cardIssuer',
+      headerName: 'Issuing Bank',
+      flex: 1,
+      minWidth: 160,
+      valueGetter: (params) => params.row.cardIssuer || 'N/A',
+    },
+    {
+      field: 'cardMaskedNumber',
+      headerName: 'Card',
+      width: 160,
+      valueGetter: (params) =>
+        params.row.cardMaskedNumber ||
+        (params.row.cardLast4 ? `•••• ${params.row.cardLast4}` : 'N/A'),
+    },
+    {
+      field: 'cardExpiry',
+      headerName: 'Expiry',
+      width: 90,
+      valueGetter: (params) => params.row.cardExpiry || 'N/A',
     },
     { 
       field: 'transactionDate', 
@@ -233,6 +264,43 @@ const Transactions: React.FC = () => {
                   <Typography variant="subtitle2">Payment Method</Typography>
                   <Typography variant="body1">{selectedTransaction.paymentMethod}</Typography>
                 </Grid>
+                {(selectedTransaction.cardScheme || selectedTransaction.cardBrand) && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2">Card Type</Typography>
+                    <Typography variant="body1">
+                      {[
+                        selectedTransaction.cardScheme || selectedTransaction.cardBrand,
+                        selectedTransaction.cardFundingMethod,
+                      ].filter(Boolean).join(' · ')}
+                    </Typography>
+                  </Grid>
+                )}
+                {selectedTransaction.cardIssuer && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2">Issuing Bank</Typography>
+                    <Typography variant="body1">{selectedTransaction.cardIssuer}</Typography>
+                  </Grid>
+                )}
+                {(selectedTransaction.cardMaskedNumber || selectedTransaction.cardLast4) && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2">Masked Card Number</Typography>
+                    <Typography variant="body1" sx={{ fontFamily: 'monospace' }}>
+                      {selectedTransaction.cardMaskedNumber || `•••• ${selectedTransaction.cardLast4}`}
+                    </Typography>
+                  </Grid>
+                )}
+                {selectedTransaction.cardExpiry && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2">Card Expiry</Typography>
+                    <Typography variant="body1">{selectedTransaction.cardExpiry}</Typography>
+                  </Grid>
+                )}
+                {selectedTransaction.cardholderName && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2">Cardholder Name</Typography>
+                    <Typography variant="body1">{selectedTransaction.cardholderName}</Typography>
+                  </Grid>
+                )}
                 <Grid item xs={12} sm={6}>
                   <Typography variant="subtitle2">Transaction Date</Typography>
                   <Typography variant="body1">

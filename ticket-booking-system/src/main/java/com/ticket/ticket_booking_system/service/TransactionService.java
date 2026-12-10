@@ -8,6 +8,7 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.ticket.ticket_booking_system.dto.response.MPGSPaymentResult;
 import com.ticket.ticket_booking_system.entity.Booking;
 import com.ticket.ticket_booking_system.entity.Transaction;
 import com.ticket.ticket_booking_system.repository.BookingRepository;
@@ -117,6 +118,24 @@ public class TransactionService {
                  transaction.getTransactionId(), status);
 
         return transaction;
+    }
+
+    /**
+     * Persist PCI-DSS safe card metadata (scheme, funding method, issuing bank, masked PAN, expiry)
+     * extracted from MPGS order details onto the transaction record.
+     */
+    public Transaction updateTransactionCardDetails(String transactionRef, MPGSPaymentResult result) {
+        if (transactionRef == null || result == null) {
+            return null;
+        }
+        Transaction transaction = transactionRepository
+                .findByTransactionReference(transactionRef)
+                .orElse(null);
+        if (transaction == null) {
+            return null;
+        }
+        MPGSPaymentService.applyCardMetadataToTransaction(transaction, result);
+        return transactionRepository.save(transaction);
     }
 
     /**
